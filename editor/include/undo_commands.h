@@ -51,6 +51,10 @@ private:
     bool                                   left_out_ = false;
 };
 
+/// The same change to several objects, as one undo step.
+void EditObjects(EditorState& st, const std::vector<std::shared_ptr<schizo::scene::Entity>>& objects,
+                 const std::function<void(schizo::scene::Entity&)>& change, const std::string& what);
+
 /// The same for a change that is made at once, anywhere in the editor: runs it, and what it
 /// has changed on the object is one step. `what` names it; else its name is worked out.
 void EditObject(EditorState& st, const std::shared_ptr<schizo::scene::Entity>& object,
@@ -156,10 +160,17 @@ void PasteObjects(EditorState& editor_state, const std::shared_ptr<schizo::scene
 /// editor since. Returns what the user should know about it, or nothing.
 std::string LookAtClipboard(EditorState& editor_state);
 
+/// Hangs objects below `parent`, or on top for none, as one undo step. Left out is what cannot
+/// hang there: the parent itself, and what the parent is below of. Returns how many it were.
+std::size_t HangUnder(EditorState& editor_state, const std::shared_ptr<schizo::scene::Scene>& scene,
+                      const std::vector<std::shared_ptr<schizo::scene::Entity>>& objects,
+                      const std::shared_ptr<schizo::scene::Entity>& parent);
+
 void PushReparentCommand(EditorState& editor_state,
                          const std::shared_ptr<schizo::scene::Scene>& scene,
                          uint32_t child_id,
                          uint32_t old_parent_id,
                          uint32_t new_parent_id);
 
-void PushComponentEditCommand(EditorState& editor_state, schizo::editor::CoalescedEdit edit);
+/// `together`: it was made in the Inspector, and is made to the others that are selected as well.
+void PushComponentEditCommand(EditorState& editor_state, schizo::editor::CoalescedEdit edit, bool together = false);

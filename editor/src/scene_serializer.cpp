@@ -22,6 +22,7 @@
 #include "dry_volume_component.h"
 #include "particle_emitter_component.h"
 #include "npc_agent_component.h"
+#include "prefab_copies.h"
 #include "save_files.h"                // all files of a save, or none; disk_path
 #include "scene_component_reflect.h"   // registers the reflected scene components
 #include "reflected_text_io.h"         // KEY=value driven by reflection
@@ -299,6 +300,9 @@ static void write_settings(std::ostream& file, const schizo::scene::Entity& enti
             file << "MESH_RENDERER_MATERIAL=" << mr->GetMaterialPath() << "\n";
         if (mr->GetOverrideAssetMaterial())
             file << "MESH_RENDERER_MATERIAL_OVERRIDE=1\n";
+        // One for each material of the model that is not its own: <.mat>|<the name in the model>.
+        for (const auto& [slot, path] : mr->GetSlotMaterials())
+            file << "MESH_RENDERER_SLOT=" << path << "|" << slot << "\n";
         if (mr->GetMaxViewDistance() > 0.0f)
             file << "MESH_RENDERER_VIEW_DISTANCE=" << mr->GetMaxViewDistance() << "\n";
         // Material-instance overrides. Written only when something is
@@ -664,7 +668,7 @@ static void write_settings(std::ostream& file, const schizo::scene::Entity& enti
 void write_entity_block(std::ostream& file,
                        const std::shared_ptr<schizo::scene::Entity>& entity,
                        DataFiles& data,
-                       const std::unordered_set<uint32_t>* subtree_ids, ObjectGameplay* gameplay = nullptr) {
+                       const std::unordered_set<uint32_t>* subtree_ids, ObjectGameplay* gameplay = nullptr, bool in_prefab = false) {
     const std::string id = permanent_id_text(entity->EnsurePermanentId());
     file << "[ENTITY_" << id << "]\n";
     file << "NAME=" << entity->GetName() << "\n";
@@ -678,6 +682,19 @@ void write_entity_block(std::ostream& file,
     }
 
     write_settings(file, *entity, &data);
+
+    // A copy of a prefab (prefab_copies.h). In a prefab's own file nothing is: what is placed of
+    // that one follows that one.
+    if (const auto* part = in_prefab ? nullptr : entity->GetPrefabPart()) {
+        file << "PREFAB=" << part->file << "\n";
+        file << "PREFAB_OBJECT=" << permanent_id_text(part->object) << "\n";
+        const auto list = [&](const char* key, const auto& all, const auto& text) {
+            for (std::size_t i = 0; i < all.size(); ++i) file << (i ? ";" : key) << text(all[i]);
+            if (!all.empty()) file << "\n";
+        };
+        list("PREFAB_OWN=", part->own, [](const std::string& s) { return s; });
+        list("PREFAB_GONE=", part->gone, [](uint64_t id) { return permanent_id_text(id); });
+    }
 
     const auto* kept = entity->GetKeptText();
     if (kept)
@@ -825,7 +842,7 @@ void collect_subtree(const std::shared_ptr<schizo::scene::Entity>& e,
 // The blocks of these objects with everything below them, parents before children.
 // One that hangs below another of them comes with that one.
 static std::size_t write_objects(std::ostream& file, DataFiles& data,
-                                 const std::vector<std::shared_ptr<schizo::scene::Entity>>& objects, ObjectGameplay* gameplay) {
+                                 const std::vector<std::shared_ptr<schizo::scene::Entity>>& objects, ObjectGameplay* gameplay, bool in_prefab) {
     std::unordered_set<const schizo::scene::Entity*> chosen, done;
     for (const auto& e : objects) chosen.insert(e.get());
     std::vector<std::shared_ptr<schizo::scene::Entity>> all;
@@ -842,7 +859,10 @@ static std::size_t write_objects(std::ostream& file, DataFiles& data,
     std::unordered_set<uint32_t> ids;
     ids.reserve(all.size());
     for (const auto& e : all) ids.insert(e->GetId());
-    for (const auto& e : all) write_entity_block(file, e, data, &ids, gameplay);
+    for (const auto& e : all) {
+        if (!in_prefab) prefab_copies().note(e, gameplay);
+        write_entity_block(file, e, data, &ids, gameplay, in_prefab);
+    }
     return all.size();
 }
 
@@ -852,7 +872,7 @@ ObjectText SceneSerializer::WriteObjects(const std::vector<std::shared_ptr<schiz
     gws::assets::exact_numbers(text);
     DataFiles data(out);
     text << "PREFAB_VERSION=" << format_for(objects, true) << "\n\n";
-    if (write_objects(text, data, objects, gameplay) > 0) out.text = text.str();
+    if (write_objects(text, data, objects, gameplay, /*in_prefab=*/false) > 0) out.text = text.str();
     return out;
 }
 
@@ -881,7 +901,7 @@ bool SceneSerializer::SavePrefab(const std::string& filepath,
             for (const std::string& line : kept->header) file << line << "\n";
         file << "ENTITY_COUNT=\n";
         file << "\n";
-        const std::size_t count = write_objects(file, data, {root}, gameplay);
+        const std::size_t count = write_objects(file, data, {root}, gameplay, /*in_prefab=*/true);
         if (!files.commit()) {
             if (why) *why = files.error();
             spdlog::error("Prefab not saved to {}: {}", filepath, files.error());
@@ -908,6 +928,7 @@ struct ParsedEntity {
     uint64_t parent_id = 0;       // 0 = no parent
     std::vector<std::string> unknown;   // lines for a newer version
     std::vector<std::string> components;   // gameplay: "Name<tab>bytes"
+    schizo::scene::PrefabPart prefab;      // of which prefab file it is a copy
     std::string name = "Entity";
     std::string tag;
     bool active = true;
@@ -944,6 +965,7 @@ struct ParsedEntity {
     std::string mesh_renderer_albedo_tex;
     std::string mesh_renderer_material;              // .mat asset; wins over the inline fields
     bool mesh_renderer_override_asset_mat = false;
+    schizo::scene::MeshRendererComponent::SlotMaterials mesh_renderer_slots;
     float mesh_renderer_view_distance = 0.0f;
     uint32_t  mesh_renderer_matovr = 0;
     glm::vec2 mesh_renderer_uv_scale{1.0f, 1.0f};
@@ -1100,6 +1122,18 @@ bool apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     if (starts_with(line, "ACTIVE", v)) { p.active = (v == "1"); return true; }
     if (starts_with(line, "TAG", v))    { p.tag = v; return true; }
     if (starts_with(line, "PARENT_ID", v)) { p.parent_id = read_permanent_id(v); return true; }
+    if (starts_with(line, "PREFAB", v))        { p.prefab.file = v; return true; }
+    if (starts_with(line, "PREFAB_OBJECT", v)) { p.prefab.object = read_permanent_id(v); return true; }
+    if (starts_with(line, "PREFAB_OWN", v)) {
+        std::istringstream all(v);
+        for (std::string one; std::getline(all, one, ';');) if (!one.empty()) p.prefab.own.push_back(one);
+        return true;
+    }
+    if (starts_with(line, "PREFAB_GONE", v)) {
+        std::istringstream all(v);
+        for (std::string one; std::getline(all, one, ';');) if (const uint64_t id = read_permanent_id(one)) p.prefab.gone.push_back(id);
+        return true;
+    }
 
     if (starts_with(line, "TRANSFORM_POS", v)) {
         float x = 0, y = 0, z = 0;
@@ -1208,6 +1242,11 @@ bool apply_line_to_entity(ParsedEntity& p, const std::string& line) {
     // match — starts_with is a prefix test, and "MESH_RENDERER_MATERIAL" is a
     // prefix of "MESH_RENDERER_MATERIAL_OVERRIDE".
     if (starts_with(line, "MESH_RENDERER_MATERIAL_OVERRIDE", v)) { p.mesh_renderer_override_asset_mat = (v == "1"); return true; }
+    if (starts_with(line, "MESH_RENDERER_SLOT", v)) {
+        const size_t bar = v.find('|');
+        if (bar != std::string::npos && bar > 0) p.mesh_renderer_slots.emplace_back(v.substr(bar + 1), v.substr(0, bar));
+        return true;
+    }
     if (starts_with(line, "MESH_RENDERER_VIEW_DISTANCE", v)) { read_float(v, p.mesh_renderer_view_distance); return true; }
     // The two UV keys are tested before the bare MATOVR key they extend.
     if (starts_with(line, "MESH_RENDERER_MATOVR_UVS", v)) { std::sscanf(v.c_str(), "%f,%f", &p.mesh_renderer_uv_scale.x,  &p.mesh_renderer_uv_scale.y);  return true; }
@@ -1711,6 +1750,7 @@ void apply_block(schizo::scene::Entity& e, const ParsedEntity& p, const ParsedEn
         if (set(&P::mesh_renderer_albedo_tex))         mr->SetAlbedoTexturePath(p.mesh_renderer_albedo_tex);
         if (set(&P::mesh_renderer_material))           mr->SetMaterialPath(p.mesh_renderer_material);
         if (set(&P::mesh_renderer_override_asset_mat)) mr->SetOverrideAssetMaterial(p.mesh_renderer_override_asset_mat);
+        if (set(&P::mesh_renderer_slots))              mr->SetSlotMaterials(p.mesh_renderer_slots);
         if (set(&P::mesh_renderer_view_distance))      mr->SetMaxViewDistance(p.mesh_renderer_view_distance);
         if (set(&P::mesh_renderer_matovr))             mr->SetMaterialOverrides(p.mesh_renderer_matovr);
         if (set(&P::mesh_renderer_uv_scale))           mr->SetUvScale(p.mesh_renderer_uv_scale);
@@ -2074,6 +2114,7 @@ std::vector<std::shared_ptr<schizo::scene::Entity>> build(const ParsedFile& f, c
         }
         if (keep_ids) made[i]->SetPermanentId(first ? p.saved_id : schizo::scene::permanent_id_from(p.saved_id, i));
         if (!p.unknown.empty()) made[i]->KeepText().lines = p.unknown;
+        if (!p.prefab.file.empty()) made[i]->MakePrefabPart() = p.prefab;
     }
     {
         GWS_PROFILE_ZONE("scene.files");

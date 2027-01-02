@@ -87,7 +87,7 @@ void write_model(const std::string& path, const std::string& parts) {
         list      += comma + n;
         nodes     += comma + "{\"mesh\":" + n + ",\"translation\":[" + n + ",0,0]}";
         meshes    += comma + "{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1,\"material\":" + n + "}]}";
-        materials += comma + "{\"alphaMode\":\"" + (parts[i] == 'b' ? "BLEND" : "OPAQUE") + "\"" +
+        materials += comma + "{\"name\":\"" + (i % 2 ? "odd" : "even") + "\",\"alphaMode\":\"" + (parts[i] == 'b' ? "BLEND" : "OPAQUE") + "\"" +
                      (parts[i] == 'p' ? ",\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0}}}" : "}");
     }
     std::ofstream f(path, std::ios::binary);
@@ -173,8 +173,21 @@ void plain(const sc::Scene& scene, const SceneDraws::From& f, Lists& out) {
             if (too_far(m->box)) continue;
             for (DrawItem d : model->draw_items) {
                 d.model = place * d.model;
-                if (own) d.material = own;
-                add(d, blend || d.is_blend || clear(d.material));
+                bool see = d.is_blend || clear(d.material);
+                if (own) {
+                    d.material = own;
+                    see = d.is_blend || clear(own);
+                } else if (mr) {
+                    for (size_t i = 0; i < model->materials.size(); ++i) {
+                        if (model->materials[i].get() != d.material) continue;
+                        const auto* file = f.files.get(mr->GetSlotMaterial(model->material_names[i]));
+                        if (!file) break;
+                        d.material = f.materials.get_or_create(*file, f.pool, f.textures);
+                        see = clear(d.material);
+                        break;
+                    }
+                }
+                add(d, blend || see);
             }
         } else if (const Mesh* shape = mr ? f.shapes.get(mr->GetMeshType()) : nullptr) {
             DrawItem d;
@@ -485,8 +498,18 @@ void one_by_one(Card& card) {
     gws::assets::save_material(file("wall.mat"), paint(0.4f, 0.5f));
     check(ed.until([&] { return counts() == Counts{3, 7}; }), "and is there again");
 
+    renderer(house)->SetAlphaMode(sc::AlphaMode::Opaque);
+    check(ed.frame() && counts() == Counts{5, 5}, "a model is as its own materials say again");
+    renderer(house)->SetSlotMaterial("odd", file("wall.mat"));
+    check(ed.frame() && counts() == Counts{4, 6}, "one material of a model is replaced, by its name: glass");
     write_model(file("house.gltf"), "bobo");
-    check(ed.until([&] { return counts() == Counts{3, 9}; }), "a model that is saved with other parts");
+    check(ed.until([&] { return counts() == Counts{3, 9}; }), "the model is saved with other parts, and still has it");
+    renderer(house)->SetSlotMaterial("odd", file("nothing.mat"));
+    check(ed.frame() && counts() == Counts{5, 7}, "one that cannot be read: the model's own");
+    renderer(house)->SetSlotMaterial("odd", "");
+    check(ed.frame() && counts() == Counts{5, 7}, "and taken away again");
+    renderer(house)->SetAlphaMode(sc::AlphaMode::Blend);
+    check(ed.frame() && counts() == Counts{3, 9}, "blended as a whole again");
     write_model(file("later.gltf"), "oooo");
     check(ed.until([&] { return counts() == Counts{6, 9}; }), "a model that could not be read, and is mended");
     ed.models.clear();
@@ -625,6 +648,7 @@ void at_random(Card& card, uint32_t seed, bool workers, uint64_t room = 0) {
             case 11: if (mr) mr->SetColor(dice.real(), 0, 0); break;
             case 12: if (mr) mr->SetMaterialPath(dice(3) ? mat() : ""); break;
             case 13: if (mr) mr->SetOverrideAssetMaterial(!mr->GetOverrideAssetMaterial()); break;
+            case 26: if (mr) mr->SetSlotMaterial(dice(2) ? "odd" : "even", dice(3) ? mat() : ""); break;
             case 14: if (mr) mr->SetAlphaMode(static_cast<sc::AlphaMode>(dice(3))); break;
             case 15: if (mr) mr->SetMeshType(static_cast<sc::MeshType>(dice(6))); break;
             case 16: if (mr) mr->SetMaterialOverrides(dice(2) ? sc::MeshRendererComponent::kOverrideBaseColor : 0); break;
@@ -648,7 +672,7 @@ void at_random(Card& card, uint32_t seed, bool workers, uint64_t room = 0) {
         std::string what;
         const auto some = [&](uint32_t n) {
             for (uint32_t k = 0; k < n; ++k) {
-                const int c = static_cast<int>(dice(26));
+                const int c = static_cast<int>(dice(27));
                 what += " " + std::to_string(c);
                 change(c);
             }

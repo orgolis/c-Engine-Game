@@ -31,6 +31,7 @@
 #include "npc_agent_component.h"
 #include "particle_emitter_component.h"
 #include "pending_value.h"
+#include "prefab_panel.h"
 #include "prefabs.h"
 #include "scene.h"
 #include "scene_component_reflect.h"
@@ -261,8 +262,8 @@ void ShowInspector(EditorState& editor_state) {
 
             ImGui::TextColored(ImVec4(0.55f, 0.78f, 1.0f, 1.0f), "Editing prefab");
             ImGui::TextDisabled("%s", editor_state.prefab_edit_path.c_str());
-            ImGui::TextWrapped("Changes save to the asset, not to the scene. Objects already "
-                               "placed from this prefab are separate copies and do not follow.");
+            ImGui::TextWrapped("Changes save to the file, and every copy in a scene follows, except in what "
+                               "is different on it. The one before you in the viewport is this file.");
             if (ImGui::SmallButton("Save now")) {
                 editor_state.prefab_dirty = true;
                 FlushPrefabEdits(editor_state);
@@ -415,7 +416,14 @@ void ShowInspector(EditorState& editor_state) {
         UndoScope undo(editor_state, selected_entity);
 
         ImGui::Text("Entity: %s (ID: %u)", selected_entity->GetName().c_str(), selected_entity->GetId());
+        if (!prefab_guard.active() && editor_state.selected_entity_id.size() > 1) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.55f, 0.78f, 1.0f, 1.0f));
+            ImGui::TextWrapped("%zu objects are selected. What you change here is changed on all of them.", editor_state.selected_entity_id.size());
+            ImGui::PopStyleColor();
+        }
         ImGui::Separator();
+
+        if (!prefab_guard.active() && ShowPrefabCopy(editor_state, selected_entity)) undo.leave_out();      // it has an undo step of its own
 
         // Display current mesh model
         const auto* mesh_comp = std::as_const(*selected_entity).GetMeshComponent();   // (asked for to write it would count as a change)
@@ -2819,7 +2827,7 @@ void ShowInspector(EditorState& editor_state) {
                         *bridge, *selected_entity, playing,
                         playing ? nullptr : &editor_state.field_edits,
                         [&editor_state](const schizo::editor::CoalescedEdit& edit) {
-                            PushComponentEditCommand(editor_state, edit);
+                            PushComponentEditCommand(editor_state, edit, /*together=*/true);
                         }))
                     editor_state.editor_scene->MarkModified();
             }

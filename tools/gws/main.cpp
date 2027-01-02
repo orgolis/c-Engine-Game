@@ -21,6 +21,7 @@
 #include "gws/platform/local_link.h"
 #include "gws/platform/copy_file.h"
 #include "gws/platform/user_dirs.h"
+#include "project_links.h"
 
 #include <algorithm>
 #include <chrono>
@@ -254,51 +255,44 @@ int cmd_cook(int argc, char** argv) {
 
 // ------------------------------------------------------------------ validate
 
-// Cheap integrity pass over a project: the manifest parses, and the files it
-// points at exist. Deliberately does NOT load the engine — this must stay fast
-// enough to run on every save, and usable from CI where there is no GPU.
+// Every file the project names is there (assets/project_links.h). Loads nothing: fast
+// enough for every save, and it runs in CI, where there is no graphics card. `--unused`
+// lists the files that nothing names as well; those are no mistake. What a script
+// names is told, but does not fail: it may never be used.
 int cmd_validate(int argc, char** argv) {
     const bool json = has_flag(argc, argv, "--json");
     const std::string dir = argc > 2 && argv[2][0] != '-' ? argv[2] : ".";
 
-    std::vector<std::string> problems;
-    const fs::path manifest = fs::path(dir) / "project.schizo";
-    if (!fs::exists(manifest)) {
+    std::vector<std::string> problems, hints;
+    gws::assets::ProjectLinks links;
+    if (!fs::exists(fs::path(dir) / "project.schizo")) {
         problems.push_back("no project.schizo in " + dir);
     } else {
-        // The manifest is line-oriented text; read the default scene out of it
-        // without pulling in the editor's project library.
-        FILE* f = std::fopen(manifest.string().c_str(), "rb");
-        std::string body;
-        if (f) {
-            char buf[4096]; size_t n;
-            while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) body.append(buf, n);
-            std::fclose(f);
-        }
-        const std::string key = "default_scene";
-        const size_t k = body.find(key);
-        if (k != std::string::npos) {
-            size_t s = body.find_first_of("=:", k);
-            size_t e = body.find_first_of("\r\n", k);
-            if (s != std::string::npos && e != std::string::npos && s < e) {
-                std::string scene = body.substr(s + 1, e - s - 1);
-                while (!scene.empty() && (scene.front() == ' ' || scene.front() == '"')) scene.erase(scene.begin());
-                while (!scene.empty() && (scene.back()  == ' ' || scene.back()  == '"')) scene.pop_back();
-                if (!scene.empty() && !fs::exists(fs::path(dir) / scene))
-                    problems.push_back("default_scene missing: " + scene);
-            }
-        }
+        links = gws::assets::check_links(dir);
+        for (const auto& m : links.broken) (m.in_script ? hints : problems).push_back(gws::assets::in_words(m));
     }
-
+    const bool unused = has_flag(argc, argv, "--unused");
     if (json) {
-        std::printf("{\"ok\":%s,\"problems\":[", problems.empty() ? "true" : "false");
-        for (size_t i = 0; i < problems.size(); ++i)
-            std::printf("%s\"%s\"", i ? "," : "", json_escape(problems[i]).c_str());
-        std::printf("]}\n");
-    } else if (problems.empty()) {
-        std::printf("validate: ok\n");
+        const auto list = [](const char* name, const std::vector<std::string>& l) {
+            std::printf(",\"%s\":[", name);
+            for (size_t i = 0; i < l.size(); ++i) std::printf("%s\"%s\"", i ? "," : "", json_escape(l[i]).c_str());
+            std::printf("]");
+        };
+        std::printf("{\"ok\":%s", problems.empty() ? "true" : "false");
+        list("problems", problems);
+        list("hints", hints);
+        if (unused) {
+            std::vector<std::string> names;
+            for (const auto& u : links.unused) names.push_back(u.file);
+            list("unused", names);
+        }
+        std::printf("}\n");
     } else {
         for (const auto& p : problems) std::printf("problem: %s\n", p.c_str());
+        for (const auto& h : hints) std::printf("hint: %s\n", h.c_str());
+        if (unused) for (const auto& u : links.unused) std::printf("unused: %s (%llu bytes)\n", u.file.c_str(), static_cast<unsigned long long>(u.bytes));
+        if (problems.empty()) std::printf("validate: ok (%zu files read, %zu names in them)\n", links.files, links.mentions);
+        else std::printf("validate: %zu problems\n", problems.size());
     }
     return problems.empty() ? 0 : 1;
 }

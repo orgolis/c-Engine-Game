@@ -24,7 +24,18 @@ for example a new cube: it gets that shape. The object can be in the hierarchy o
 v0.9.53, in the viewport.
 
 **When the file changes**, the model in the editor changes with it. Export it again from
-Blender and look.
+Blender and look. The same goes for a picture that Substance or another program writes again.
+
+**Materials of your own on parts of a model** (0.9.70): the Inspector's *Material* lists the
+materials the model brings, by the names they have in Blender. Drag a `.mat` onto one, and it is
+drawn in its place, on this object. It belongs to the name, not to the part: export the model again
+with more parts or in another order, and everything you assigned is still there. A name the model
+no longer has stays in the list, marked *no longer in the model*, in case it comes back. *Use this
+material instead of the model's own* above the list replaces all of them at once.
+
+Blender: give every material a name you keep, and export as glTF (`.glb`) over the old file.
+Substance Painter: export its pictures over the old ones in `assets/textures`; the `.mat` that uses
+them shows the new ones.
 
 **When an object stays a cube**, its model cannot be read. The log says why: the file
 is not there, or a `.gltf` came without its `.bin`, or it is damaged. When only the picture

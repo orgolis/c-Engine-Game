@@ -6,6 +6,7 @@
 #include "particle_emitter_component.h"
 #include "npc_agent_component.h"
 #include "kept_text.h"
+#include "prefab_part.h"
 #include <memory>
 #include <vector>
 #include <string>
@@ -217,6 +218,14 @@ public:
         if (!kept_text_) kept_text_ = std::make_unique<KeptText>();
         return *kept_text_;
     }
+
+    /// Which object of which prefab file it is a copy of; null for none (prefab_part.h).
+    PrefabPart* GetPrefabPart() const { return prefab_part_.get(); }
+    PrefabPart& MakePrefabPart() {
+        if (!prefab_part_) prefab_part_ = std::make_unique<PrefabPart>();
+        return *prefab_part_;
+    }
+    void DropPrefabPart() { prefab_part_.reset(); }
     
     /**
      * @brief Get entity tag for grouping
@@ -566,6 +575,7 @@ protected:
     // Files (last: nothing asks for these in a frame)
     uint64_t permanent_id_ = 0;
     std::unique_ptr<KeptText> kept_text_;
+    std::unique_ptr<PrefabPart> prefab_part_;
     
     friend class Scene;
 };

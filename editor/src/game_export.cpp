@@ -2,6 +2,8 @@
 
 #include "game_export.h"
 
+#include "project_links.h"
+
 #include <stb_image.h>   // declarations; the implementation is linked from the renderer (or the check)
 
 #include "gws/platform/copy_file.h"
@@ -441,6 +443,19 @@ Plan make_plan(const fs::path& project_dir, const std::string& project_name,
             }
         }
         if (more > 0) plan.warnings.push_back("... and " + std::to_string(more) + " more files used but left out.");
+    }
+
+    // Names that lead nowhere: found here, and not by a player.
+    {
+        gws::assets::LinkOptions o;
+        o.skip = [&](const std::string& rel, bool folder) { return excluded(s, rel, folder) && !(folder && include_inside(s, rel)); };
+        int shown = 0, more = 0;
+        for (const auto& m : gws::assets::check_links(project_dir, o).broken) {
+            if (left_files.count(lower(m.path))) continue;      // said above
+            if (shown < 8) { plan.warnings.push_back(gws::assets::in_words(m) + "."); ++shown; }
+            else ++more;
+        }
+        if (more > 0) plan.warnings.push_back("... and " + std::to_string(more) + " more names of files that are not there (View > Check Project lists them).");
     }
 
     // The scripts to build: the C++ and C# files the game names -- a scene's

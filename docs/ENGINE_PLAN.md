@@ -63,11 +63,8 @@ materials, shaders and scenes, and `gws cook`.
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [AST-1] | Find broken references | Partial | `gws validate` looks at the manifest and the default scene only. It should fail at cook time and not in the game | M |
-| [AST-2] | Open a project of an older version and upgrade it | Partial | `gws::serialize` has upgrade hooks per type; scenes do not use them | M |
 | [AST-3] | HDR textures compressed as BC6H; Oodle as an option | Missing | | S |
 | [AST-4] | One cook cache for several machines and CI | Missing | the content hashes for it exist | M |
-| [AST-5] | Blender and Substance round trip | Missing | re-import from a watched folder that keeps the material assignments | M |
 | [AST-6] | Where each asset came from, and its licence | Missing | the cook database is the place for it | M |
 
 ### Rendering
@@ -217,10 +214,7 @@ graph, a VFX stack, a timeline, an audio mixer, and a choice of what to keep aft
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [EDI-3] | Placed prefabs follow their file | Missing | copies are baked today. Needs overrides per copy. A prefab on its stage is also not drawn in the viewport, and one dropped into the viewport stands where it was saved, not under the mouse | L |
-| [EDI-4] | "Why can I not see this?" | Missing | walk the chain: active, size, material, light, culled, behind the camera | M |
 | [EDI-7] | 100,000 objects in a scene | Partial | 20,000 are measured and fine | M |
-| [EDI-8] | Select several objects, and find one by name in the hierarchy | Missing | one object is selected at a time, so moving or deleting ten means ten times | M |
 | [EDI-9] | Extensions that add panels, Inspector sections, property fields and importers | Partial | a script in the project's `editor_scripts/` folder can add commands to the command palette, and nothing else | M |
 | NEW-10 | Several people editing one scene together | Missing | a wish without a date: see [decision 7](IMPLEMENTATION_PLAN.md#decisions) | L |
 
@@ -303,7 +297,6 @@ tools, and Linux for the editor, the server and exported Python games. See
 | [SHP-2] | Small updates for a shipped game | Missing | packages are addressed by content, so a difference is easy to find | M |
 | [SHP-3] | Licences | Partial | the engine is under the PolyForm Strict License; open are the terms for commercial games, and whether the holder stays `orgolis` or gets a legal name | S |
 | [SHP-4] | A module format | Missing | `module.schizo`: what it needs, and installing from Git. The format only, no shop | M |
-| [SHP-5] | Git in the editor | Missing | state of files, scene differences in words ("2 entities added"), locks for files that cannot be merged | M |
 | NEW-42 | Accounts for the Hub and the editor | Partly | signing in with GitHub works in both. Signing in with a mail address alone is written but hidden: it needs a mail service of its own | S |
 | NEW-43 | Groups, and projects that are shared with them | Partly | written and tested against a pretend server; two real people have not used it yet. Git still has to be installed | S |
 | [SHP-6] | Crash reports from players | Partial | a report is written on the player's machine, and `gws crash` groups reports and opens one issue per cause. Missing: a way for a player to send one | M |
@@ -459,11 +452,8 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [FND-5]: https://github.com/orgolis/c-Engine-Game/issues/196
 [FND-7]: https://github.com/orgolis/c-Engine-Game/issues/194
 [FND-9]: https://github.com/orgolis/c-Engine-Game/issues/192
-[AST-1]: https://github.com/orgolis/c-Engine-Game/issues/191
-[AST-2]: https://github.com/orgolis/c-Engine-Game/issues/190
 [AST-3]: https://github.com/orgolis/c-Engine-Game/issues/189
 [AST-4]: https://github.com/orgolis/c-Engine-Game/issues/188
-[AST-5]: https://github.com/orgolis/c-Engine-Game/issues/187
 [AST-6]: https://github.com/orgolis/c-Engine-Game/issues/186
 [REN-2]: https://github.com/orgolis/c-Engine-Game/issues/54
 [REN-10]: https://github.com/orgolis/c-Engine-Game/issues/177
@@ -514,10 +504,7 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [UI-3]: https://github.com/orgolis/c-Engine-Game/issues/109
 [UI-5]: https://github.com/orgolis/c-Engine-Game/issues/108
 [UI-6]: https://github.com/orgolis/c-Engine-Game/issues/107
-[EDI-3]: https://github.com/orgolis/c-Engine-Game/issues/104
-[EDI-4]: https://github.com/orgolis/c-Engine-Game/issues/41
 [EDI-7]: https://github.com/orgolis/c-Engine-Game/issues/101
-[EDI-8]: https://github.com/orgolis/c-Engine-Game/issues/100
 [EDI-9]: https://github.com/orgolis/c-Engine-Game/issues/36
 [LOG-2]: https://github.com/orgolis/c-Engine-Game/issues/97
 [LOG-3]: https://github.com/orgolis/c-Engine-Game/issues/96
@@ -540,7 +527,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [SHP-2]: https://github.com/orgolis/c-Engine-Game/issues/81
 [SHP-3]: https://github.com/orgolis/c-Engine-Game/issues/80
 [SHP-4]: https://github.com/orgolis/c-Engine-Game/issues/57
-[SHP-5]: https://github.com/orgolis/c-Engine-Game/issues/58
 [SHP-6]: https://github.com/orgolis/c-Engine-Game/issues/79
 [SHP-7]: https://github.com/orgolis/c-Engine-Game/issues/78
 [SHP-8]: https://github.com/orgolis/c-Engine-Game/issues/77

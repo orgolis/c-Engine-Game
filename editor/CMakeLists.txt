@@ -10,6 +10,12 @@ add_library(editor_core STATIC
     src/edit_coalescer.cpp
     src/field_edits.cpp
     src/object_edits.cpp
+    src/edit_together.cpp
+    src/project_upgrade.cpp
+    src/why_unseen.cpp
+    src/scene_words.cpp
+    src/prefab_copies.cpp
+    src/group_drag.cpp
     src/undo_redo_manager.cpp
     src/water_stamp.cpp
     src/objects_step.cpp
@@ -175,6 +181,7 @@ target_sources(editor
         src/scene_look_panel.cpp
         src/hierarchy_panel.cpp
         src/undo_commands.cpp
+        src/viewport_selection.cpp
         src/edit_commands.cpp
         src/editor_commands.cpp
         src/open_documents.cpp
@@ -191,6 +198,11 @@ target_sources(editor
         src/first_person_arms.cpp
         src/dropped_files.cpp
         src/prefabs.cpp
+        src/why_unseen_panel.cpp
+        src/project_check_panel.cpp
+        src/project_git.cpp
+        src/prefab_in_view.cpp
+        src/prefab_panel.cpp
         src/scene_draws.cpp
         src/material_pictures.cpp
         src/model_stream.cpp

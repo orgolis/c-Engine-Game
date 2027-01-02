@@ -252,6 +252,7 @@ std::unique_ptr<ReadyModel> ready_imported(const schizo::assets::ImportedScene& 
     for (size_t mi = 0; mi < imp.materials.size(); ++mi) {
         const auto& cm = imp.materials[mi];
         ReadyModel::Look look;
+        look.name = cm.name[0] ? std::string(cm.name, strnlen(cm.name, sizeof cm.name)) : "Material " + std::to_string(mi + 1);
         look.numbers.base_color_factor = glm::vec4(cm.base_color[0], cm.base_color[1],
                                                    cm.base_color[2], cm.base_color[3]);
         look.numbers.metallic_factor   = cm.metallic;

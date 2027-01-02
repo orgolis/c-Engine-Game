@@ -7,6 +7,7 @@
 #include "editor_state.h"
 #include "entity.h"
 #include "material_asset_cache.h"
+#include "scene_render_bridge.h"
 #include "mesh_renderer_component.h"
 #include "pending_value.h"
 #include "scene.h"
@@ -16,6 +17,7 @@
 #include <imgui.h>
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -23,6 +25,7 @@
 #include <string>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 using gws::assets::MaterialDesc;
 using schizo::editor::AssetBrowserPanel;
@@ -420,6 +423,50 @@ bool OwnSettings(EditorState& st, const Entity& object, const std::shared_ptr<Me
     return changed;
 }
 
+/// The materials of a model, each with the .mat that is drawn in its place.
+bool slot_materials(EditorState& st, MeshRendererComponent& mr, const std::string& model) {
+    const auto* known = st.models ? st.models->known(model) : nullptr;
+    std::vector<std::string> names;
+    if (known && known->scene)
+        for (const auto& n : known->scene->material_names)
+            if (!n.empty() && std::find(names.begin(), names.end(), n) == names.end()) names.push_back(n);
+    const size_t in_model = names.size();
+    for (const auto& s : mr.GetSlotMaterials())
+        if (std::find(names.begin(), names.end(), s.first) == names.end()) names.push_back(s.first);
+    if (names.empty()) return false;
+    bool changed = false;
+    ImGui::TextUnformatted("The model's materials");
+    ImGui::SameLine();
+    ImGui::TextDisabled("(drag a .mat onto one)");
+    Hint("A material here is drawn in place of the one the model brings. It is kept by its name:\n"
+         "save the model again from Blender, and it still has it.");
+    for (size_t i = 0; i < names.size(); ++i) {
+        ImGui::PushID(static_cast<int>(i));
+        const std::string had = mr.GetSlotMaterial(names[i]);
+        const auto set = [&](const char* path) { mr.SetSlotMaterial(names[i], path); changed = true; };
+        char buf[260];
+        std::snprintf(buf, sizeof buf, "%s", had.c_str());
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.6f);
+        ImGui::InputTextWithHint("##slot", "the model's own", buf, sizeof buf);
+        if (ImGui::IsItemDeactivatedAfterEdit() && had != buf) set(buf);
+        if (ImGui::BeginDragDropTarget()) {
+            if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload(AssetBrowserPanel::kPayloadMaterial))
+                if (const char* p = static_cast<const char*>(pl->Data); p && p[0]) set(p);
+            ImGui::EndDragDropTarget();
+        }
+        ImGui::SameLine();
+        ImGui::TextUnformatted(names[i].c_str());
+        if (i >= in_model && known && known->scene) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("(no longer in the model)");
+        }
+        if (!had.empty() && !st.material_assets->get(had)) ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "%s cannot be read", had.c_str());
+        ImGui::PopID();
+    }
+    ImGui::Separator();
+    return changed;
+}
+
 }  // namespace
 
 bool ShowMaterial(EditorState& st, const std::shared_ptr<Entity>& object) {
@@ -458,6 +505,7 @@ bool ShowMaterial(EditorState& st, const std::shared_ptr<Entity>& object) {
                                 "anything below switches it to this material.");
         ImGui::Separator();
     }
+    if (imported && !mr->GetOverrideAssetMaterial()) changed |= slot_materials(st, *mr, mc->mesh_path);
     // Any edit below on an imported model means "use this".
     const auto use_this_material = [&] {
         if (imported && !mr->GetOverrideAssetMaterial()) {

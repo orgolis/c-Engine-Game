@@ -11,6 +11,10 @@
 |---|---|
 | [Player and saving](systems/PLAYER_AND_SAVING.md) | a player that works at once, save slots, checkpoints |
 | [Movement](systems/MOVEMENT.md) | walking, sliding, climbing, gliding, swimming, the cameras |
+| [Selecting, finding and seeing objects](systems/SELECTING.md) | several at once, find by name, "Why can I not see this?" |
+| [Prefabs](systems/PREFABS.md) | copies that follow their file, and keep what is different on them |
+| [The files of a project](systems/PROJECT_FILES.md) | names of files that are not there, files nothing uses, projects of an older version |
+| [Changes (Git)](systems/GIT.md) | what has changed since the last version, in words; locks |
 | [Recordings of Play](systems/REPLAY.md) | the same game again: for finding bugs, and as tests |
 | [Cutscenes](systems/CUTSCENES.md) | the Timeline in a game: cameras, events, sounds, captions |
 | [Joints](systems/JOINTS.md) | hinges, sliders, springs, a bridge that breaks |

@@ -62,6 +62,8 @@
 #include "terrain_component.h"
 #include "timeline_panel.h"
 #include "transform_gizmo.h"
+#include "selection.h"
+#include "group_drag.h"
 #include "undo_redo_manager.h"
 #include "unsaved_question.h"
 #include "vfx_stack_panel.h"
@@ -90,7 +92,7 @@
 struct GLFWwindow;
 enum class TerrainTool : int;             // terrain_brushes.h
 namespace gws::audio { class AudioEngine; }
-namespace schizo::editor { class EcsSceneBridge; class MaterialAssetCache; }
+namespace schizo::editor { class EcsSceneBridge; class MaterialAssetCache; class AssetMeshCache; }
 
 enum class GameExportTarget { Linux, Windows, Both };
 
@@ -252,7 +254,7 @@ struct EditorState {
     bool request_reset_layout = false;
 
     // Scene/Entity data
-    uint32_t selected_entity_id = 0;  // 0 = no selection
+    schizo::editor::Selection selected_entity_id;   // reads as the main one's ID, 0 = no selection (selection.h)
     schizo::editor::ObjectClipboard clipboard;   // what Copy took, for Paste (undo_commands.h)
 
     // Asset selection. An entity and an asset are ONE selection between them,
@@ -423,6 +425,7 @@ struct EditorState {
     glm::quat gizmo_undo_rotation{1.0f, 0.0f, 0.0f, 0.0f};
     glm::vec3 gizmo_undo_scale{1.0f};
     glm::vec3 gizmo_undo_moved{0.0f};     // what World Streaming had moved the world by then
+    schizo::editor::GroupDrag group_drag; // the others that are selected go with it
     char gizmo_axis = 0;  // 0=none, 'x', 'y', 'z'
     glm::vec2 gizmo_drag_start = glm::vec2(0.0f);
     // Where the selection stood when the drag began. Relative snapping
@@ -495,6 +498,10 @@ struct EditorState {
     schizo::editor::EditorScriptCtx extension_ctx;
     schizo::editor::ScriptApi       extension_api;
     bool show_extensions = false;
+    bool show_project_git = false;   // project_git.h
+    schizo::editor::AssetMeshCache* models = nullptr;   // the models the viewport shows; null before there is one
+    bool show_project_check = false;   // project_check_panel.h
+    bool show_why_unseen = false;   // why_unseen_panel.h
     bool show_recordings = false;   // View > Recordings of Play (play_record.h)
     bool show_account = false;      // View > Account and Groups (account_window.h)
 
@@ -610,6 +617,7 @@ struct EditorState {
     // that is not in its text (EditValue).
     schizo::editor::EditCoalescer field_edits;
     schizo::editor::FieldGesture  object_edits;
+    schizo::editor::Selection edited_together;   // whom an edit in the Inspector is for: who was selected while it was made
     glm::vec3 object_edits_moved{0.0f};   // what World Streaming had moved the world by when it began
     struct ValueEdit {
         uint32_t object = 0, widget = 0;

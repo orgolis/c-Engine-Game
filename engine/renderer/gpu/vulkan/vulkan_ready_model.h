@@ -21,6 +21,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -48,6 +49,7 @@ struct ReadyModel {
         /// Its pictures, -1 for none: colour, normals, metal and roughness, shade, glow.
         std::array<int, 5> pictures{-1, -1, -1, -1, -1};
         bool blend = false;
+        std::string name;                 ///< in the model's file; "": none
     };
     struct Draw {
         uint32_t  mesh = 0, part = 0;

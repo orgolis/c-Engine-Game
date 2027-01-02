@@ -115,6 +115,7 @@ bool finish_scene(const ReadyModel& model, MaterialPool* pool, TextureManager* t
         auto m = Material::create(pool, look.numbers, picture(0), picture(1), picture(2), picture(3), picture(4), white, normal, black);
         if (!m) return false;
         scene.materials.push_back(std::move(m));
+        scene.material_names.push_back(look.name);
     }
     for (const ReadyModel::Draw& draw : model.draws) {
         const Mesh* mesh = draw.mesh < scene.meshes.size() ? scene.meshes[draw.mesh].get() : nullptr;

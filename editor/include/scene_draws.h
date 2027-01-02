@@ -62,7 +62,7 @@ public:
         glm::vec3                           eye{0.0f};        ///< the camera, for what is seen only up to a distance
     };
 
-    SceneDraws();
+    explicit SceneDraws(bool guest = false);      ///< a guest is handed to needs_too() of another one
     ~SceneDraws();
     SceneDraws(const SceneDraws&) = delete;
     SceneDraws& operator=(const SceneDraws&) = delete;
@@ -71,6 +71,10 @@ public:
     /// `through`: what is seen through, `solid`: the rest.
     void build(const std::shared_ptr<schizo::scene::Scene>& scene, const From& from,
                std::vector<gws::renderer::gpu::DrawItem>& solid, std::vector<gws::renderer::gpu::DrawItem>& through);
+
+    /// Another list, drawn beside this one (the prefab in the Inspector): its models are wanted too.
+    /// Said before each build(); none: null. `at`: where it is drawn.
+    void needs_too(const SceneDraws* other, const glm::mat4& at) { beside_ = other; beside_at_ = at; }
 
     /// Lets go of everything. Before the caches do.
     void clear();
@@ -126,6 +130,9 @@ private:
     std::vector<glm::mat4>                         moves_{glm::mat4(1.0f)};
     std::vector<uint32_t>                          moving_;          // whose those are; before make(): of the frame before
     std::vector<gws::renderer::gpu::DrawItem>      solid_, through_; // without the terrains
+    const SceneDraws*                              beside_ = nullptr;
+    glm::mat4                                      beside_at_{1.0f};
+    bool                                           guest_ = false;  // build(): somebody else says which models are wanted
     const schizo::scene::Scene*                    scene_ = nullptr;
     const EcsSceneBridge*                          ecs_ = nullptr;
     uint64_t                                       looked_ = 0;      // Transform::ChangeStampCounter() when it was last looked

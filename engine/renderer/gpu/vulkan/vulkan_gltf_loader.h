@@ -53,6 +53,7 @@ struct Scene {
     // across scenes) can be referenced here without double-ownership.
     std::vector<std::shared_ptr<Texture>>  textures;
     std::vector<std::unique_ptr<Material>> materials;
+    std::vector<std::string>               material_names;   // of each of them, in the model's file; "": none
     std::vector<std::unique_ptr<Mesh>>     meshes;
     std::vector<DrawItem>                  draw_items;
 

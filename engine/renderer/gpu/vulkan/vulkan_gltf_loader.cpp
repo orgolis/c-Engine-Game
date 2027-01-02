@@ -378,6 +378,7 @@ std::unique_ptr<ReadyModel> GltfLoader::ready(ParsedGltfModel& parsed, const std
         ReadyModel::Look& look = out->looks[i];
         look.numbers = gltf_material(model.materials[i], look.pictures[4] >= 0);
         look.blend   = gltf_see_through(model.materials[i], look.numbers);
+        look.name    = model.materials[i].name.empty() ? "Material " + std::to_string(i + 1) : model.materials[i].name;
     }
     // The plain one, for the parts that name no material.
     out->looks.emplace_back();

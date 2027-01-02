@@ -4,7 +4,10 @@
 #include <glm/glm.hpp>
 #include <memory>
 #include <string>
+#include <cstddef>
 #include <cstdint>
+#include <utility>
+#include <vector>
 
 namespace schizo::scene {
 
@@ -167,6 +170,30 @@ public:
     bool GetOverrideAssetMaterial() const { return override_asset_material_; }
     void SetOverrideAssetMaterial(bool o) { MarkChanged(); override_asset_material_ = o; }
 
+    /// Materials for single parts of an imported model: the name the model's file has for a
+    /// material, and the .mat that is drawn in its place. By name, so that they are still right
+    /// when the model is saved again with more parts or in another order. What a model has no
+    /// material for is kept. Nothing when the object's own material replaces all of them.
+    using SlotMaterials = std::vector<std::pair<std::string, std::string>>;
+    const SlotMaterials& GetSlotMaterials() const { return slot_materials_; }
+    const std::string& GetSlotMaterial(const std::string& slot) const {
+        static const std::string none;
+        for (const auto& s : slot_materials_) if (s.first == slot) return s.second;
+        return none;
+    }
+    /// "": the model's own again.
+    void SetSlotMaterial(const std::string& slot, const std::string& path) {
+        MarkChanged();
+        for (size_t i = 0; i < slot_materials_.size(); ++i) {
+            if (slot_materials_[i].first != slot) continue;
+            if (path.empty()) slot_materials_.erase(slot_materials_.begin() + static_cast<std::ptrdiff_t>(i));
+            else slot_materials_[i].second = path;
+            return;
+        }
+        if (!path.empty()) slot_materials_.emplace_back(slot, path);
+    }
+    void SetSlotMaterials(SlotMaterials all) { MarkChanged(); slot_materials_ = std::move(all); }
+
     /// From farther away than this, in metres to the nearest point of its box, the object is
     /// not drawn and casts no shadow. 0: seen from everywhere.
     float GetMaxViewDistance() const { return max_view_distance_; }
@@ -235,6 +262,7 @@ protected:
     glm::vec2   uv_scale_{1.0f, 1.0f};
     glm::vec2   uv_offset_{0.0f, 0.0f};
     bool        override_asset_material_ = false;
+    SlotMaterials slot_materials_;
     float       max_view_distance_ = 0.0f;
 };
 

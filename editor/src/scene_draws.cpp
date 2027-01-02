@@ -62,6 +62,16 @@ struct SceneDraws::Known {
         place  = to;
         placed = true;
     }
+    struct Instead {                                         // a model's material, and what is drawn in its place
+        const gws::renderer::gpu::Material* its = nullptr;
+        MaterialGpuCache::Held              material;
+        bool                                see = false;     // is seen through
+    };
+    std::vector<Instead>             instead;                // the object's MeshRendererComponent::SlotMaterials
+    const Instead* in_place_of(const gws::renderer::gpu::Material* m) const {
+        for (const Instead& i : instead) if (i.its == m) return &i;
+        return nullptr;
+    }
     std::vector<DrawItem>            pieces;                 // a terrain's draws. `draws` does not count them
 
     /// True when it is not what it was: the lists have to be laid out anew.
@@ -104,7 +114,7 @@ void copy(const DrawItem* from, size_t n, DrawItem* to) {
 }
 }  // namespace
 
-SceneDraws::SceneDraws() = default;
+SceneDraws::SceneDraws(bool guest) : guest_(guest) {}
 SceneDraws::~SceneDraws() = default;
 
 void SceneDraws::forget() {
@@ -255,6 +265,7 @@ bool SceneDraws::find(const sc::Entity& e, const From& from, Known& k) {
         k.model    = nullptr;
         k.material = {};
         k.file     = nullptr;
+        k.instead.clear();
         k.pieces.clear();
     }
     if (k.kind == Known::Nothing || k.kind == Known::Terrain) return k.count(0, 0);
@@ -286,9 +297,31 @@ bool SceneDraws::find(const sc::Entity& e, const From& from, Known& k) {
     }
 
     const bool blend = k.alpha == sc::AlphaMode::Blend;
+    k.instead.clear();
     if (here) {
         const auto draws = static_cast<uint32_t>(k.model->through.size());
         const bool one   = own && k.material;
+        if (!own && k.renderer && !k.renderer->GetSlotMaterials().empty()) {
+            const auto& model = *k.model->scene;
+            for (size_t m = 0; m < model.materials.size() && m < model.material_names.size(); ++m) {
+                const std::string& path = k.renderer->GetSlotMaterial(model.material_names[m]);
+                const auto* desc = path.empty() ? nullptr : from.files.get(path);
+                if (!desc) continue;      // (one that cannot be read: the model's own)
+                Known::Instead i{model.materials[m].get(), from.materials.hold(*desc, from.pool, from.textures), false};
+                if (!i.material) { again_ = true; continue; }
+                i.see = desc->alpha_mode == gws::assets::MaterialAlphaMode::Blend || i.material->params().transmission.x > 0.0f;
+                k.instead.push_back(std::move(i));
+            }
+            if (!k.instead.empty()) {
+                uint32_t see = 0;
+                const auto& items = model.draw_items;
+                for (size_t j = 0; j < items.size(); ++j) {
+                    const auto* i = k.in_place_of(items[j].material);
+                    see += blend || (i ? i->see : k.model->through[j] != 0) ? 1 : 0;
+                }
+                return k.count(draws, see);
+            }
+        }
         return k.count(draws, blend || (one && k.clear) ? draws : one ? k.model->n_blend : k.model->n_through);
     }
     return k.shape && k.material && !none ? k.count(1, blend || k.clear ? 1 : 0) : k.count(0, 0);
@@ -344,6 +377,9 @@ void SceneDraws::tell_users(const Entities& ents, const From& from) {
             }
         }
     });
+    if (beside_)
+        for (const Known& k : beside_->known_)
+            if (k.kind == Known::Model && k.model) all.push_back({k.model, k.model->box.transform(beside_at_ * k.place), false});
     from.models.users(all, scene_);
 }
 
@@ -390,13 +426,15 @@ void SceneDraws::put(const Known& k) {
         const bool one = k.replaces && k.material;
         const auto& items = k.model->scene->draw_items;
         for (size_t j = 0; j < items.size(); ++j) {
-            const bool see = blend || (one ? k.clear || items[j].is_blend : k.model->through[j] != 0);
+            const Known::Instead* instead = k.instead.empty() ? nullptr : k.in_place_of(items[j].material);
+            const bool see = blend || (one ? k.clear || items[j].is_blend : instead ? instead->see : k.model->through[j] != 0);
             DrawItem& d = see ? *t++ : *s++;
             d          = items[j];
             d.model    = k.place * items[j].model;
             d.is_blend = see;
             d.moved    = k.moved;
             if (one) d.material = k.material.get();
+            else if (instead) d.material = instead->material.get();
         }
         return;
     }
@@ -532,7 +570,7 @@ void SceneDraws::build(const std::shared_ptr<sc::Scene>& scene, const From& from
         return;
     }
     make(*scene, from, ::gws::live::on(::gws::live::DrawFull));
-    if (from.models.ask_for_users(scene_)) tell_users(scene->GetEntities(), from);
+    if (!guest_ && from.models.ask_for_users(scene_)) tell_users(scene->GetEntities(), from);
     {
         GWS_PROFILE_ZONE("draw.copy");      // (the renderer sorts and adds to what it gets)
         hand_over(solid, through);

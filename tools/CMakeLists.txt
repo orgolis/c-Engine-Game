@@ -912,8 +912,8 @@ endif()
 # (editor/include/game_export.h): settings, patterns, the plan, game.ini, the
 # icon file, and a whole export read back -- the folder, the manifest, scripts
 # built, icon and version inside the program, no console window, the .zip.
-add_executable(export_check export_check/main.cpp ${CMAKE_SOURCE_DIR}/editor/src/game_export.cpp)
-target_include_directories(export_check PRIVATE ${CMAKE_SOURCE_DIR}/editor/include)
+add_executable(export_check export_check/main.cpp ${CMAKE_SOURCE_DIR}/editor/src/game_export.cpp ../engine/core/assets/project_links.cpp)
+target_include_directories(export_check PRIVATE ${CMAKE_SOURCE_DIR}/editor/include ../engine/core/assets)
 target_link_libraries(export_check PRIVATE stb_image gws_platform)
 target_compile_features(export_check PRIVATE cxx_std_20)
 if(WIN32)
@@ -1343,12 +1343,22 @@ target_compile_features(crash_check PRIVATE cxx_std_20)
 # everything the engine does without a GUI — the check suite, cooking,
 # validation, builds — with --json on every command so CI, scripts and external
 # agents are first-class callers. Links nothing: it drives the sibling tools.
-add_executable(gws gws/main.cpp)
+add_executable(gws gws/main.cpp ../engine/core/assets/project_links.cpp)
+target_include_directories(gws PRIVATE ../engine/core/assets)
 target_link_libraries(gws PRIVATE gws_platform)   # diagnostics dir, shared with the editor
 target_compile_features(gws PRIVATE cxx_std_20)
 target_compile_definitions(gws PRIVATE GWS_ENGINE_VERSION="${PROJECT_VERSION}")
 if(MINGW)
     target_link_options(gws PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
+# projectlinks_check: names of files that lead nowhere, files nobody names
+# (assets/project_links.h). Driven by `gws validate`, the export, the editor.
+add_executable(projectlinks_check projectlinks_check/main.cpp ../engine/core/assets/project_links.cpp)
+target_include_directories(projectlinks_check PRIVATE ../engine/core/assets)
+target_compile_features(projectlinks_check PRIVATE cxx_std_20)
+if(MINGW)
+    target_link_options(projectlinks_check PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
 # worldgen: a whole world from a preset, as a scene, without the editor
@@ -1452,6 +1462,16 @@ target_link_libraries(assetops_check PRIVATE editor_core)   # a scene goes with 
 target_compile_features(assetops_check PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(assetops_check PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
+# projectupgrade_check: scenes and prefabs of an older editor, brought up to date
+# (project_upgrade.h). With a project's folder it does that to the project.
+add_executable(projectupgrade_check projectupgrade_check/main.cpp)
+target_include_directories(projectupgrade_check PRIVATE ../editor/include ../engine/scene/include)
+target_link_libraries(projectupgrade_check PRIVATE editor_core)
+target_compile_features(projectupgrade_check PRIVATE cxx_std_20)
+if(MINGW)
+    target_link_options(projectupgrade_check PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
 # prefab_check: a prefab gives back the SUBTREE that was saved. The request was

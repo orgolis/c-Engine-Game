@@ -1,6 +1,7 @@
 #include "diagnostics/crash_handler.h"
 #include "profiler/profiler.h"   // scene.load as a zone (the tracking tool)
 #include "editor_scene.h"
+#include "prefab_copies.h"
 #include "scene_serializer.h"
 #include "scene.h"
 #include "ecs_bridge.h"   // gameplay-component sidecar save/load (F3)
@@ -39,6 +40,7 @@ bool EditorScene::WriteFiles(const std::string& path, bool copy) {
         save_error_ = "no scene is open";
         return false;
     }
+    for (const auto& o : scene_->GetEntities()) prefab_copies().note(o, ecs_bridge_);
     schizo::scene::SaveFiles files(copy ? schizo::scene::SaveFiles::Kind::Copy : schizo::scene::SaveFiles::Kind::Original);
     if (!SceneSerializer::WriteScene(files, path, scene_, &save_error_)) return false;
     // The gameplay components (F3), which the bridge holds.
@@ -137,6 +139,9 @@ bool EditorScene::LoadScene(const std::string& scene_file) {
         if (ecs_bridge_) {
             ecs_bridge_->load_gameplay(scene_, filepath + ".gameplay");
         }
+        // What was changed in a prefab while the scene was closed.
+        prefab_copies().look();
+        prefab_copies().follow(scene_, ecs_bridge_);
         TakeOldLogic(filepath);
         return true;
     }

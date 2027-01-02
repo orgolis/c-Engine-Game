@@ -22,6 +22,8 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -183,6 +185,14 @@ void ShowSceneHierarchy(EditorState& editor_state) {
         ImGui::Text("(%u entities)", scene->GetEntityCount());
         ImGui::Separator();
 
+        static char find[96] = "";
+        ImGui::SetNextItemWidth(find[0] ? -ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.x : -1.0f);
+        const bool take_found = ImGui::InputTextWithHint("##find", "Find by name", find, sizeof find, ImGuiInputTextFlags_EnterReturnsTrue);
+        if (find[0]) {
+            ImGui::SameLine();
+            if (ImGui::Button("x##nofind", ImVec2(ImGui::GetFrameHeight(), 0))) find[0] = 0;
+        }
+
         ImGui::BeginChild("EntityList", ImVec2(0, 0), true);
 
         // Rows outside the visible part of the list are not built.
@@ -217,6 +227,14 @@ void ShowSceneHierarchy(EditorState& editor_state) {
                 PasteObjects(editor_state, scene);
         };
 
+        uint32_t range_to = 0;      // Shift and a click: from the last one that was clicked to this one
+        static uint32_t range_from = 0;
+        // What is done to a row that is selected is done to all that are.
+        const auto meant = [&](const std::shared_ptr<schizo::scene::Entity>& entity) {
+            return editor_state.selected_entity_id.has(entity->GetId()) ? schizo::editor::top_objects(*scene, editor_state.selected_entity_id)
+                                                                        : std::vector<std::shared_ptr<schizo::scene::Entity>>{entity};
+        };
+
         // One row: the tree node and everything a row does (select, drag,
         // drop, context menu). Returns TreeNodeEx's result -- true means it
         // pushed, and the caller pops. Children are NOT drawn here; the row
@@ -230,7 +248,7 @@ void ShowSceneHierarchy(EditorState& editor_state) {
                 if (!has_children) {
                     flags |= ImGuiTreeNodeFlags_Leaf;
                 }
-                if (editor_state.selected_entity_id == entity->GetId()) {
+                if (editor_state.selected_entity_id.has(entity->GetId())) {
                     flags |= ImGuiTreeNodeFlags_Selected;
                 }
 
@@ -242,24 +260,40 @@ void ShowSceneHierarchy(EditorState& editor_state) {
 
                 const float row_y0 = ImGui::GetCursorPosY();
                 const bool off = !entity->IsActiveInHierarchy();   // itself or something above it
+                const bool copy = !off && entity->GetPrefabPart() != nullptr;      // of a prefab
                 if (off) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                if (copy) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.62f, 0.80f, 1.0f, 1.0f));
                 bool node_open = ImGui::TreeNodeEx((void*)(intptr_t)entity->GetId(), flags, "%s", label.c_str());
-                if (off) ImGui::PopStyleColor();
+                if (off || copy) ImGui::PopStyleColor();
                 hier_row_h = ImGui::GetCursorPosY() - row_y0;
 
                 // Handle selection on click
                 // (with the right button too: its menu names the keys, and they are for the selected one)
-                if (ImGui::IsItemClicked() || ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
-                    editor_state.selected_entity_id = entity->GetId();
-                    spdlog::debug("Selected entity: {} (ID: {})", entity->GetName(), entity->GetId());
+                auto& selected = editor_state.selected_entity_id;
+                const uint32_t own_id = entity->GetId();
+                const ImGuiIO& io = ImGui::GetIO();
+                if (ImGui::IsItemClicked()) {
+                    if (io.KeyShift) {
+                        range_to = own_id;
+                    } else {
+                        if (io.KeyCtrl) selected.toggle(own_id);
+                        else if (!selected.has(own_id)) selected = own_id;     // one of several: they may be dragged now
+                        range_from = own_id;
+                    }
+                } else if (ImGui::IsItemClicked(ImGuiMouseButton_Right) && !selected.has(own_id)) {
+                    selected = range_from = own_id;
                 }
+                if (ImGui::IsItemDeactivated() && selected.size() > 1 && !io.KeyCtrl && !io.KeyShift && ImGui::IsItemHovered() &&
+                    !ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen())
+                    selected = own_id;                                         // they were not: only this one
 
                 // DRAG SOURCE - Entity can be dragged to reparent
                 if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_None)) {
                     // Store entity ID as payload
                     uint32_t entity_id = entity->GetId();
                     ImGui::SetDragDropPayload("ENTITY_NODE", &entity_id, sizeof(uint32_t));
-                    ImGui::Text("Reparenting: %s", entity->GetName().c_str());
+                    if (const auto n = meant(entity).size(); n > 1) ImGui::Text("Reparenting: %zu objects", n);
+                    else ImGui::Text("Reparenting: %s", entity->GetName().c_str());
                     ImGui::EndDragDropSource();
                 }
 
@@ -271,19 +305,7 @@ void ShowSceneHierarchy(EditorState& editor_state) {
 
                         // Find and reparent the dragged entity
                         auto dragged = scene->GetEntityById(dragged_entity_id);
-                        if (dragged && dragged != entity) {  // Can't parent to self
-                            auto old_parent = dragged->GetParent();
-                            const uint32_t old_pid = old_parent ? old_parent->GetId() : 0;
-                            // Refused (and nothing recorded) when `entity` is a
-                            // descendant of `dragged`: dropping a parent onto its
-                            // own child used to build a loop and crash the editor.
-                            if (dragged->SetParent(entity)) {
-                                spdlog::info("Reparented {} to {}", dragged->GetName(), entity->GetName());
-                                PushReparentCommand(editor_state, scene, dragged_entity_id,
-                                                    old_pid, entity->GetId());
-                                editor_state.editor_scene->MarkModified();
-                            }
-                        }
+                        if (dragged) HangUnder(editor_state, scene, meant(dragged), entity);
                     }
 
                     // ANY asset dropped on an entity. What each kind means is
@@ -306,7 +328,10 @@ void ShowSceneHierarchy(EditorState& editor_state) {
                           entity->GetName().c_str());
                     }
 
-                    if (ImGui::MenuItem("Duplicate", "Ctrl+D")) DuplicateObjects(editor_state, scene, {entity});
+                    if (ImGui::MenuItem("Duplicate", "Ctrl+D")) DuplicateObjects(editor_state, scene, meant(entity));
+
+                    if (ImGui::MenuItem("Move to the Top Level", nullptr, false, entity->GetParent() != nullptr))
+                        HangUnder(editor_state, scene, meant(entity), nullptr);
 
                     if (ImGui::MenuItem("Create Child"))
                         AddObjects(editor_state, scene, "Create child of " + entity->GetName(), [&] {
@@ -315,8 +340,8 @@ void ShowSceneHierarchy(EditorState& editor_state) {
 
                     ImGui::Separator();
 
-                    if (ImGui::MenuItem("Cut", "Ctrl+X")) CutObjects(editor_state, scene, {entity});
-                    if (ImGui::MenuItem("Copy", "Ctrl+C")) CopyObjects(editor_state, scene, {entity});
+                    if (ImGui::MenuItem("Cut", "Ctrl+X")) CutObjects(editor_state, scene, meant(entity));
+                    if (ImGui::MenuItem("Copy", "Ctrl+C")) CopyObjects(editor_state, scene, meant(entity));
                     paste_entry();
                     if (ImGui::MenuItem("Paste as Child", nullptr, false, !editor_state.clipboard.copied().empty()))
                         PasteObjects(editor_state, scene, entity);
@@ -324,13 +349,18 @@ void ShowSceneHierarchy(EditorState& editor_state) {
 
                     ImGui::Separator();
 
+                    if (ImGui::MenuItem("Why can I not see this?")) {
+                        if (!selected.has(own_id)) selected = own_id;
+                        else if (selected != own_id) selected.add(own_id);
+                        editor_state.show_why_unseen = true;
+                    }
                     bool is_active = entity->IsActive();
                     if (ImGui::MenuItem(is_active ? "Deactivate" : "Activate"))
-                        EditObject(editor_state, entity, [&] { entity->SetActive(!is_active); });
+                        EditObjects(editor_state, meant(entity), [&](schizo::scene::Entity& o) { o.SetActive(!is_active); }, {});
 
                     ImGui::Separator();
 
-                    if (ImGui::MenuItem("Delete", "Delete", false)) DeleteObjects(editor_state, scene, {entity});
+                    if (ImGui::MenuItem("Delete", "Delete", false)) DeleteObjects(editor_state, scene, meant(entity));
 
                     ImGui::EndPopup();
                 }
@@ -380,9 +410,41 @@ void ShowSceneHierarchy(EditorState& editor_state) {
             hier_stale = false;
         }
 
+        // Something is being looked for: those that have it in their name, one below the other.
+        static std::vector<HierRow> found;
+        if (find[0]) {
+            const auto low = [](std::string s) {
+                for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                return s;
+            };
+            const std::string wanted = low(find);
+            static std::string found_for;
+            static uint64_t    found_gen = ~0ull;
+            static const void* found_in  = nullptr;
+            static int         found_at  = 0;      // (a name changes without the tree changing)
+            if (found_for != wanted || found_gen != gen || found_in != scene.get() || ImGui::GetFrameCount() - found_at > 30) {
+                found.clear();
+                for (const auto& o : scene->GetEntities())
+                    if (o && low(o->GetName()).find(wanted) != std::string::npos) found.push_back({o, 0, false});
+                found_for = wanted;
+                found_gen = gen;
+                found_in  = scene.get();
+                found_at  = ImGui::GetFrameCount();
+            }
+            if (take_found && !found.empty()) {
+                std::vector<uint32_t> ids;
+                for (const auto& r : found) ids.push_back(r.entity->GetId());
+                editor_state.selected_entity_id.set(ids);
+            }
+            ImGui::TextDisabled(found.empty() ? "Nothing has this in its name" : "%zu found. Enter selects all of them.", found.size());
+        } else if (!found.empty()) {
+            found.clear();
+        }
+        const std::vector<HierRow>& rows = find[0] ? found : hier_rows;
+
         // Draw only the rows that intersect the panel. Before a row height
         // has been measured, draw the first screenful and measure.
-        const size_t n_rows = hier_rows.size();
+        const size_t n_rows = rows.size();
         size_t first = 0, last = std::min<size_t>(n_rows, 64);
         if (hier_row_h > 0.0f && n_rows > 0) {
             const float top = ImGui::GetCursorScreenPos().y;
@@ -397,9 +459,9 @@ void ShowSceneHierarchy(EditorState& editor_state) {
         // ids exactly as those nodes would have, so this row's id -- and the
         // open state stored under it -- is the one the nested draw produced.
         int pushed = 0;
-        if (first < last) {
+        if (first < last && !find[0]) {
             std::vector<const schizo::scene::Entity*> chain;
-            for (auto* a = hier_rows[first].entity->GetParent().get(); a; a = a->GetParent().get())
+            for (auto* a = rows[first].entity->GetParent().get(); a; a = a->GetParent().get())
                 chain.push_back(a);
             for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
                 ImGui::TreePush((void*)(intptr_t)(*it)->GetId());
@@ -408,16 +470,18 @@ void ShowSceneHierarchy(EditorState& editor_state) {
         }
         size_t drawn_to = first;
         for (size_t i = first; i < last; ++i) {
-            const HierRow& row = hier_rows[i];
+            const HierRow& row = rows[i];
             while (pushed > row.depth) { ImGui::TreePop(); --pushed; }
             flush_hier_skip();
             const bool open = draw_entity_row(row.entity, row.has_children);
             drawn_to = i + 1;
             if (!row.has_children) {             // a Leaf node always reports open
                 if (open) ImGui::TreePop();
+                if (const auto up = find[0] ? row.entity->GetParent() : nullptr; up && ImGui::IsItemHovered())
+                    ImGui::SetTooltip("In %s", up->GetName().c_str());
                 continue;
             }
-            const bool expect_open = i + 1 < n_rows && hier_rows[i + 1].depth > row.depth;
+            const bool expect_open = i + 1 < n_rows && rows[i + 1].depth > row.depth;
             if (open) ++pushed;
             if (open != expect_open) {           // toggled: the list below is wrong
                 hier_stale = true;
@@ -428,6 +492,21 @@ void ShowSceneHierarchy(EditorState& editor_state) {
         // Rows below the visible area still size the scrollbar.
         hier_skip += float(n_rows - drawn_to) * hier_row_h;
         flush_hier_skip();
+
+        if (range_to != 0) {
+            std::size_t a = rows.size(), b = a;
+            for (std::size_t i = 0; i < rows.size(); ++i) {
+                if (rows[i].entity->GetId() == range_from) a = i;
+                if (rows[i].entity->GetId() == range_to)   b = i;
+            }
+            if (a == rows.size()) a = b;
+            std::vector<uint32_t> ids = ImGui::GetIO().KeyCtrl ? editor_state.selected_entity_id.all() : std::vector<uint32_t>{};
+            for (std::size_t i = a;; i += b > a ? 1 : -1) {
+                if (i < rows.size()) ids.push_back(rows[i].entity->GetId());
+                if (i == b) break;
+            }
+            editor_state.selected_entity_id.set(ids);
+        }
 
         // A prefab dropped on the LIST rather than on an entity instantiates at
         // the scene root. Without this the only way to place one is onto an

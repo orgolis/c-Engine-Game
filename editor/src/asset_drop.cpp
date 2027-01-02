@@ -164,7 +164,17 @@ void drop_on_viewport(EditorState& editor_state, const std::string& path, float 
     const auto scene = editor_state.editor_scene ? editor_state.editor_scene->GetScene() : nullptr;
     // A prefab stands by itself. What is under the mouse is nearly always the ground, and below
     // that it would get its scale: sixty times as wide on the ground of a new project.
-    const auto target = ad::kind_of(path) == ad::Kind::Prefab ? nullptr :
-        schizo::editor::DropTargetAt(scene, editor_state.viewport_camera, x, y, width, height);
-    apply_asset_drop(editor_state, target, path);
+    if (ad::kind_of(path) == ad::Kind::Prefab) {
+        // Under the mouse, on the ground or on what stands there.
+        const auto& camera = editor_state.viewport_camera;
+        const auto [from, along] = camera.GetPickingRay(x, y, width, height);
+        float reach = camera.GetViewDistance(), object = 0.0f;
+        const bool on_object = schizo::editor::PickEntityAt(scene, camera, x, y, width, height, &object) != nullptr && object < reach;
+        if (on_object) reach = object;
+        const float ground = schizo::editor::GroundHit(scene, from, along, reach);
+        const float at = ground > 0.0f ? ground : on_object ? object : 10.0f;      // the sky: before the camera
+        if (PlacePrefab(editor_state, path, nullptr, from + along * at)) editor_state.set_status("Placed " + path);
+        return;
+    }
+    apply_asset_drop(editor_state, schizo::editor::DropTargetAt(scene, editor_state.viewport_camera, x, y, width, height), path);
 }

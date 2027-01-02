@@ -15,6 +15,7 @@
 // that writes nothing and one that writes correctly give the same answer.
 // ============================================================================
 #include "scene_serializer.h"
+#include "scene_words.h"
 
 #include "assets/exact_numbers.h"
 #include "audio_components.h"
@@ -44,6 +45,7 @@
 #include <cstdlib>
 #include <limits>
 #include <cstdio>
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -607,6 +609,39 @@ void check_ground_of_another_size() {
 
 }  // namespace
 
+/// What is different between two versions of a scene, in words (the Git window).
+void check_words() {
+    const auto file = [](const std::string& p) { std::ifstream in(p, std::ios::binary); return std::string{std::istreambuf_iterator<char>(in), {}}; };
+    const auto path = (std::filesystem::temp_directory_path() / "gws_words_check.scene").string();
+    const auto saved = [&](const std::shared_ptr<scene::Scene>& s) {
+        editor::SceneSerializer::SaveScene(path, s);
+        return editor::FileVersion{file(path), file(path + ".gameplay")};
+    };
+    auto s    = std::make_shared<scene::Scene>("words");
+    auto lamp = s->CreateEntity("Lamp");
+    lamp->AddComponent<scene::LightComponent>();
+    auto crate = s->CreateEntity("Crate");
+    crate->AddComponent<scene::MeshRendererComponent>();
+    const auto before = saved(s);
+    check(editor::difference_of("a.scene", before, before).in_short == "no difference", "the same scene: no difference");
+    const auto light = lamp->GetComponent<scene::LightComponent>();
+    light->SetIntensity(light->GetIntensity() + 400.0f);
+    s->CreateEntity("Tree");
+    s->CreateEntity("Stone");
+    const auto two = editor::difference_of("a.scene", before, saved(s));
+    check(two.in_short == "2 objects added, 1 light changed", "two objects and a lamp: " + two.in_short);
+    check(two.all.size() == 3, "each of them is named");
+    crate->SetName("Box");
+    crate->GetTransform()->SetLocalPosition({4.0f, 0.0f, 0.0f});
+    const auto all = editor::difference_of("a.scene", before, saved(s)).all;
+    const auto box = std::find_if(all.begin(), all.end(), [](const auto& o) { return o.object == "Box"; });
+    check(box != all.end() && box->what == "was called Crate, moved", "another name and another place: " + (box == all.end() ? "not there" : box->what));
+    const auto gone = editor::difference_of("a.scene", saved(s), before).in_short;
+    check(gone == "2 objects deleted, 1 light changed, 1 object changed" || gone == "2 objects deleted, 1 object changed, 1 light changed" || gone.find("2 objects deleted") == 0, "the other way round: " + gone);
+    check(editor::difference_of("a.mat", {"rough 0.5\nmetal 0\n", {}}, {"rough 0.7\nmetal 0\n", {}}).all.front().what == "rough 0.5 to 0.7", "a file of lines: the value that changed");
+    check(editor::difference_of("a.scene", before, {}).in_short == "deleted", "a file that is gone");
+}
+
 int main(int argc, char** argv) {
     if (argc == 4 && std::string(argv[1]) == "--ground") {
         auto s = std::make_shared<scene::Scene>("made elsewhere");
@@ -616,6 +651,7 @@ int main(int argc, char** argv) {
     std::printf("=== sceneio_check ===\n\n");
     check_ids_by_hand();
     check_switches();
+    check_words();
     check_ground_of_another_size();
 
     const std::string path =

@@ -5,6 +5,8 @@
 #include "editor_scene.h"
 #include "editor_state.h"
 #include "entity.h"
+#include "mesh_renderer_component.h"
+#include "prefab_copies.h"
 #include "save_files.h"           // disk_path
 #include "scene.h"
 #include "scene_serializer.h"
@@ -16,9 +18,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <filesystem>
+#include <optional>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 using schizo::editor::SceneSerializer;
 
@@ -53,12 +58,24 @@ std::string SaveAsPrefab(EditorState& st, const std::shared_ptr<schizo::scene::E
         st.set_status(object->GetName() + " was not saved as a prefab: " + why);
         return {};
     }
+    // What it was made of is its first copy.
+    std::vector<std::shared_ptr<schizo::scene::Entity>> all;
+    const std::function<void(const std::shared_ptr<schizo::scene::Entity>&)> take = [&](const auto& o) {
+        all.push_back(o);
+        for (const auto& c : o->GetChildren()) take(c);
+    };
+    take(object);
+    if (st.editor_scene && st.editor_scene->GetScene() && st.editor_scene->GetScene()->GetEntityById(object->GetId()) == object) {
+        schizo::editor::prefab_copies().link(all, text_of(file));
+        st.editor_scene->MarkModified();
+    }
     st.set_status("Saved " + text_of(file.lexically_proximate(std::filesystem::current_path(ec))));
     if (st.asset_browser) st.asset_browser->RefreshAssets();
     return text_of(file.filename());
 }
 
-bool PlacePrefab(EditorState& st, const std::string& path, const std::shared_ptr<schizo::scene::Entity>& parent) {
+bool PlacePrefab(EditorState& st, const std::string& path, const std::shared_ptr<schizo::scene::Entity>& parent,
+                 const std::optional<glm::vec3>& on) {
     const auto scene = st.editor_scene ? st.editor_scene->GetScene() : nullptr;
     if (!scene) return false;
     const std::string name = text_of(schizo::scene::disk_path(path).stem());
@@ -71,6 +88,14 @@ bool PlacePrefab(EditorState& st, const std::string& path, const std::shared_ptr
         for (std::size_t i = before; i < scene->GetEntities().size() && moved != glm::vec3(0.0f); ++i)
             if (const auto& o = scene->GetEntities()[i]; !o->GetParent())
                 o->GetTransform()->SetLocalPosition(std::as_const(*o).GetTransform()->GetLocalPosition() + moved);
+        if (!root) return;
+        const auto& all = scene->GetEntities();
+        schizo::editor::prefab_copies().link({all.begin() + static_cast<std::ptrdiff_t>(before), all.end()}, path);
+        if (!on) return;
+        // A box, a ball and the like have their middle in the middle, a model stands on its feet.
+        const auto* mesh = std::as_const(*root).GetMeshComponent();
+        const bool  solid = root->GetComponent<schizo::scene::MeshRendererComponent>() && (!mesh || mesh->mesh_path.empty());
+        root->GetTransform()->SetWorldPosition(*on + glm::vec3(0.0f, solid ? root->GetTransform()->GetLocalScale().y * 0.5f : 0.0f, 0.0f));
     });
     if (made.empty()) st.set_status(name + " was not placed: " + why);
     return !made.empty();

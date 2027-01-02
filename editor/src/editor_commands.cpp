@@ -43,6 +43,7 @@ void AddEditorCommands(EditorState& st) {
     cmds.add("Stop", "Run", "", [&st, playing] { if (playing()) EndPlayMode(st, st.editor_scene->GetScene()); });
 
     window("Recordings of Play", &EditorState::show_recordings);
+    window("Check Project", &EditorState::show_project_check);
 
     cmds.add("Bake Navmesh", "Tools", "", [&st] {
         st.nav_stats = schizo::editor::bake_navmesh_from_scene(st.editor_scene->GetScene(), st.scene_navmesh);
@@ -71,6 +72,7 @@ void AddEditorCommands(EditorState& st) {
     window("Timeline", &EditorState::show_timeline);
 #ifdef _WIN32      // (elsewhere there is no safe place to keep a sign-in yet: online/account.cpp)
     window("Account and Groups", &EditorState::show_account);
+    window("Changes (Git)", &EditorState::show_project_git);
 #endif
     window("Animation State Machine", &EditorState::show_anim_graph);
     window("VFX Stack", &EditorState::show_vfx_stack);

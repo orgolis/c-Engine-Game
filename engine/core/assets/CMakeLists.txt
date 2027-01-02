@@ -4,6 +4,7 @@ cmake_minimum_required(VERSION 3.20)
 add_library(gws_assets STATIC
     asset_watcher.cpp
     kept_files.cpp
+    project_links.cpp
 )
 
 target_include_directories(gws_assets PUBLIC

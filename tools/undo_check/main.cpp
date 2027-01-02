@@ -21,17 +21,26 @@
 #include "ecs/gameplay_life.h"
 #include "ecs/world.h"
 #include "ecs_bridge.h"
+#include "edit_together.h"
 #include "entity.h"
 #include "entity_factory.h"
+#include "group_drag.h"
+#include "object_edits.h"
 #include "objects_step.h"
 #include "scene.h"
 #include "scene_serializer.h"
 #include "scene_snapshot.h"
 #include "transform.h"
+#include "mesh_renderer_component.h"
 #include "undo_redo_manager.h"
+#include "viewport_camera.h"
+#include "why_unseen.h"
 
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -91,6 +100,112 @@ void made(editor::UndoRedoManager& undo, const Scene& s, std::vector<Object> obj
 }
 void remove(editor::UndoRedoManager& undo, const Scene& s, std::vector<Object> objects, ObjectsStep::Changed changed = {}) {
     undo.ExecuteCommand(std::make_unique<ObjectsStep>(ObjectsStep::Kind::Deleted, s, std::move(objects), "Delete", std::move(changed)));
+}
+
+// Several objects are selected: which, how they follow a drag, and what of a change is for the others.
+void several_at_once() {
+    std::printf("\nSeveral objects at once:\n");
+    auto s = std::make_shared<scene::Scene>("several");
+    std::vector<Object> crates;
+    editor::Selection   chosen;
+    for (int i = 0; i < 10; ++i) {
+        crates.push_back(s->CreateEntity("Crate"));
+        crates.back()->GetTransform()->SetLocalPosition({static_cast<float>(i), 0.0f, 0.0f});
+        chosen.add(crates.back()->GetId());
+    }
+    check(chosen.size() == 10 && chosen == crates.back()->GetId() && chosen.has(crates.front()->GetId()), "ten are selected, and the last one is the main one");
+    chosen.toggle(crates.back()->GetId());
+    check(chosen.size() == 9 && chosen == crates[8]->GetId(), "without the main one the one before it is");
+    chosen.set({crates[0]->GetId(), crates[1]->GetId(), crates[0]->GetId()});
+    check(chosen.size() == 2 && chosen == crates[0]->GetId(), "one that is named twice is selected once");
+    chosen = crates[3]->GetId();
+    check(chosen.size() == 1 && !chosen.has(crates[0]->GetId()), "a number that is assigned selects that one alone");
+
+    for (const auto& c : crates) chosen.add(c->GetId());
+    const auto child = s->CreateEntity("Lid");
+    child->SetParent(crates[2]);
+    child->GetTransform()->SetLocalPosition({0.0f, 1.0f, 0.0f});
+    chosen.add(child->GetId());
+    chosen.add(crates[9]->GetId());
+    check(editor::top_objects(*s, chosen).size() == 10, "one below another that is selected goes along with it, and not a second time");
+
+    editor::GroupDrag drag;
+    drag.begin(*s, chosen);
+    auto& main = *crates[9]->GetTransform();
+    main.SetWorldPosition({9.0f, 5.0f, 2.0f});
+    drag.follow(*s);
+    bool kept = true;
+    for (int i = 0; i < 10; ++i) kept = kept && glm::length(crates[i]->GetTransform()->GetWorldPosition() - glm::vec3(static_cast<float>(i), 5.0f, 2.0f)) < 1e-4f;
+    check(kept && glm::length(child->GetTransform()->GetWorldPosition() - glm::vec3(2.0f, 6.0f, 2.0f)) < 1e-4f, "moved, they keep their distances");
+    const auto came = drag.end();
+    bool back = came.size() == 9;
+    for (const auto& o : came) o.was.put(*s->GetEntityById(o.id));
+    for (int i = 0; i < 9; ++i) back = back && glm::length(crates[i]->GetTransform()->GetWorldPosition() - glm::vec3(static_cast<float>(i), 0.0f, 0.0f)) < 1e-4f;
+    check(back, "and each goes back to where it was");
+
+    main.SetWorldPosition({9.0f, 0.0f, 0.0f});
+    drag.begin(*s, chosen);
+    main.SetWorldRotation(glm::angleAxis(glm::radians(90.0f), glm::vec3(0.0f, 1.0f, 0.0f)));
+    drag.follow(*s);
+    check(glm::length(crates[8]->GetTransform()->GetWorldPosition() - glm::vec3(9.0f, 0.0f, 1.0f)) < 1e-4f, "turned, they go round the main one");
+    drag.end();
+
+    // A change of one, made to another.
+    const Object a = crates[0], b = crates[1];
+    a->GetTransform()->SetLocalPosition({1.0f, 2.0f, 3.0f});
+    b->GetTransform()->SetLocalPosition({7.0f, 8.0f, 9.0f});
+    const auto before = editor::ObjectState::of(*a);
+    a->GetTransform()->SetLocalPosition({1.0f, 20.0f, 3.0f});
+    a->SetName("Barrel");
+    const auto made = editor::ObjectChange::between(before, editor::ObjectState::of(*a));
+    const editor::ObjectChange same{editor::for_another(made.fields, editor::SceneSerializer::WriteSettings(*b)), {}, {}};
+    check(same.apply(*b, true) && b->GetTransform()->GetLocalPosition() == glm::vec3(7.0f, 20.0f, 9.0f) && b->GetName() == "Crate",
+          "of a position the axis that was changed is taken over, and the name is not");
+    check(same.apply(*b, false) && b->GetTransform()->GetLocalPosition() == glm::vec3(7.0f, 8.0f, 9.0f), "and it has an undo of its own");
+
+    // What lies in a frame on the picture. The camera looks along -z from ten metres away.
+    for (int i = 0; i < 10; ++i) crates[i]->GetTransform()->SetWorldPosition({static_cast<float>(i) - 4.5f, 0.0f, 0.0f});
+    const glm::mat4 see = glm::perspective(glm::radians(60.0f), 1.0f, 0.1f, 100.0f) * glm::lookAt(glm::vec3(0, 0, 10), glm::vec3(0.0f), glm::vec3(0, 1, 0));
+    const auto left = editor::objects_in_frame(*s, see, {1000.0f, 1000.0f}, {0.0f, 400.0f}, {499.0f, 600.0f}, 1000.0f);
+    const auto none = editor::objects_in_frame(*s, see, {1000.0f, 1000.0f}, {0.0f, 0.0f}, {1000.0f, 300.0f}, 1000.0f);
+    check(left.size() == 5 && none.empty(), "a frame round the left half takes the five that are there (" + std::to_string(left.size()) + ")");
+}
+
+// An object for each thing that can keep it off the picture: it is named, and its button ends it.
+void why_not_seen() {
+    std::printf("\nWhy can I not see this?\n");
+    auto s = std::make_shared<scene::Scene>("unseen");
+    editor::ViewportCamera camera;
+    camera.LookAt({0.0f, 2.0f, 10.0f}, {0.0f, 0.0f, 0.0f});
+    const auto cube = [&](const char* name) {
+        const auto o = s->CreateEntity(name);
+        o->AddComponent<scene::MeshRendererComponent>();
+        return o;
+    };
+    const auto named = [&](const Object& o, const std::string& word) {
+        const auto all = editor::why_unseen(s, o, camera, 16.0f / 9.0f);
+        const auto it  = std::find_if(all.begin(), all.end(), [&](const auto& r) { return r.why.find(word) != std::string::npos; });
+        if (all.size() != 1 || it == all.end()) {
+            check(false, o->GetName() + ": " + word + " (" + std::to_string(all.size()) + " reasons, first: " + (all.empty() ? "none" : all.front().why) + ")");
+            return;
+        }
+        if (it->change) it->change(*it->object);
+        if (it->look) { auto c = camera; it->look(c); while (c.IsFlying()) c.Update(0.1f); check(editor::why_unseen(s, o, c, 16.0f / 9.0f).empty(), it->why); return; }
+        check(editor::why_unseen(s, o, camera, 16.0f / 9.0f).empty(), it->why);
+    };
+    check(editor::why_unseen(s, cube("Seen"), camera, 16.0f / 9.0f).empty(), "one that is there has no reason");
+    { const auto o = cube("Off");       o->SetActive(false);                                           named(o, "switched off"); }
+    { const auto top = s->CreateEntity("Shelf"), o = cube("Cup"); o->SetParent(top); top->SetActive(false); named(o, "Shelf"); }
+    { const auto o = cube("Flat");      o->GetTransform()->SetLocalScale({1.0f, 0.0f, 1.0f});          named(o, "size zero"); }
+    { const auto o = s->CreateEntity("Nothing");                                                       named(o, "nothing to show"); }
+    { const auto o = cube("No model");  o->SetMesh("assets/models/is_not_there.glb");                  named(o, "model is not there"); }
+    { const auto o = cube("No colour"); o->GetComponent<scene::MeshRendererComponent>()->SetMaterialPath("assets/is_not_there.mat"); named(o, "material is not there"); }
+    { const auto o = cube("Glass"); const auto r = o->GetComponent<scene::MeshRendererComponent>(); r->SetTransparent(true); r->SetColor(1.0f, 1.0f, 1.0f, 0.0f); named(o, "transparent"); }
+    { const auto o = cube("Near only"); o->GetTransform()->SetLocalPosition({0, 0, -50}); o->GetComponent<scene::MeshRendererComponent>()->SetMaxViewDistance(20.0f); named(o, "only seen up to"); }
+    { const auto o = cube("Behind");    o->GetTransform()->SetLocalPosition({0, 0, 60});               named(o, "behind you"); }
+    { const auto o = cube("Beside");    o->GetTransform()->SetLocalPosition({80, 0, 0});               named(o, "beside the picture"); }
+    { const auto o = cube("Far");       o->GetTransform()->SetLocalPosition({0, 0, -1.0e6f});          named(o, "further than the view"); }
+    { const auto o = cube("Speck"); o->GetTransform()->SetLocalScale(glm::vec3(0.01f));                named(o, "smaller than a dot"); }
 }
 
 }  // namespace
@@ -419,6 +534,9 @@ int main() {
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         check(none && gone.objects.size() == 20000 && shape(s) == was && ms < 1000.0, "20,000 objects are out and back in " + std::to_string(ms) + " ms");
     }
+
+    several_at_once();
+    why_not_seen();
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     if (g_fail) std::printf("FAIL undo_check\n");

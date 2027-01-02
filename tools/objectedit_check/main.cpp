@@ -197,6 +197,7 @@ const std::vector<Setting>& settings() {
         setter<Mr>("mr->SetAlbedoTexturePath", [](Mr& c, int i) { c.SetAlbedoTexturePath(pick<string>(i, "", "assets/textures/wood.png", "a.png")); }),
         setter<Mr>("mr->SetMaterialPath", [](Mr& c, int i) { c.SetMaterialPath(pick<string>(i, "", "assets/materials/stone.mat", "b.mat")); }),
         setter<Mr>("mr->SetOverrideAssetMaterial", [](Mr& c, int i) { c.SetOverrideAssetMaterial(i != 0); }),
+        setter<Mr>("mr.SetSlotMaterial", [](Mr& c, int i) { c.SetSlotMaterial("Oak, dark|old", pick<string>(i, "", "assets/materials/stone.mat", "b.mat")); }),
         setter<Mr>("mr->SetMaxViewDistance", [](Mr& c, int i) { c.SetMaxViewDistance(pick(i, 0.0f, 120.0f, 35.5f)); }),
         setter<Mr>("mr->SetMaterialOverrides", [](Mr& c, int i) { c.SetMaterialOverrides(pick(i, 0u, 3u, 16u)); }),
         setter<Mr>("mr->SetMaterialOverride", [](Mr& c, int i) { c.SetMaterialOverride(Mr::kOverrideRoughness, i != 0); }),

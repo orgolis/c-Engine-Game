@@ -47,6 +47,12 @@ struct RepositoryJob {
     int         number = 0;          // counts those that ended
 };
 
+/// Git once, in a folder, for what the jobs below do not do (the editor's list of changes). On a
+/// thread of one's own: it waits. `why` is what git said when it did not work.
+struct GitAnswer { bool ok = false; std::string out, why; };
+/// `may_ask`: it may open the sign-in to GitHub.
+GitAnswer ask_git(const std::string& folder, const std::vector<std::string>& words, bool may_ask = false);
+
 class Repositories {
 public:
     Repositories();

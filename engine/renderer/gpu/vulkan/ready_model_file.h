@@ -19,7 +19,7 @@ namespace gws::renderer::gpu {
 /// Of the format, and of how a model is made ready. ONE MORE whenever GltfLoader, generate_lods,
 /// make_meshlets, generate_tangents, mark_closed_parts, CardVertex or the loader's materials give
 /// something else than before: what was kept is made again then.
-inline constexpr uint64_t kReadyModelVersion = 1;
+inline constexpr uint64_t kReadyModelVersion = 2;
 
 /// Its points have to be packed for the card (ReadyMesh::pack). Empty: it cannot be kept.
 std::vector<unsigned char> to_bytes(const ReadyModel& model);

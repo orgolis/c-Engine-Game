@@ -42,6 +42,7 @@
 #include "npc_agent_component.h"
 #include "particle_emitter_component.h"
 #include "play_mode_changes.h"
+#include "prefab_copies.h"
 #include "prefab_files.h"
 #include "prefab_kind.h"
 #include "scene.h"
@@ -501,6 +502,106 @@ void enemy_types(const std::string& path) {
     ecs::load_items_dir(dir.string());
 }
 
+// Placed prefabs follow their file: what was changed on a copy stays, everything else is the file's.
+void copies_follow() {
+    std::printf("\nCopies follow their file:\n");
+    namespace fs = std::filesystem;
+    const fs::path    dir  = fs::temp_directory_path() / "gws_prefab_copies";
+    const std::string file = (dir / "Lamp Post.prefab").string(), scene_file = (dir / "street.scene").string();
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+
+    const auto shop = std::make_shared<scene::Scene>("workshop");
+    editor::EcsSceneBridge shop_bridge;
+    const Object post = shop->CreateEntity("Lamp Post"), lamp = shop->CreateEntity("Lamp"), sign = shop->CreateEntity("Sign");
+    lamp->SetParent(post);
+    sign->SetParent(post);
+    post->AddComponent<scene::MeshRendererComponent>()->SetColor({0.5f, 0.5f, 0.5f, 1.0f});
+    lamp->GetTransform()->SetLocalPosition({0.0f, 3.0f, 0.0f});
+    shop_bridge.sync_and_run(shop);
+    const auto save = [&](const std::function<void()>& change) {
+        change();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));      // another time on the file
+        return Io::SavePrefab(file, post, &shop_bridge);
+    };
+    check(save([] {}), "the prefab is saved");
+
+    auto street = std::make_shared<scene::Scene>("street");
+    editor::EcsSceneBridge bridge;
+    bridge.sync_and_run(street);
+    editor::PrefabCopies   copies;
+    std::vector<Object>    posts;
+    for (int i = 0; i < 20; ++i) {
+        std::vector<Object> made;
+        posts.push_back(Io::LoadPrefab(file, street, &bridge, &made));
+        copies.link(made, file);
+        posts.back()->GetTransform()->SetLocalPosition({static_cast<float>(i) * 10.0f, 0.0f, 0.0f});
+        if (i % 2 == 0) posts.back()->GetComponent<scene::MeshRendererComponent>()->SetColor({static_cast<float>(i) / 20.0f, 0.0f, 1.0f, 1.0f});
+    }
+    check(copies.own(posts[1], &bridge).empty() && !copies.own(posts[2], &bridge).empty(), "where it stands is no difference, its colour is one");
+    check(copies.follow(street, &bridge) == 0, "nothing has changed: nothing is changed");
+
+    const auto child = [](const Object& top, const std::string& name) {
+        for (const auto& c : top->GetChildren()) if (c->GetName() == name) return c;
+        return Object{};
+    };
+    Object flag;
+    check(save([&] {
+        post->GetTransform()->SetLocalScale({1.0f, 2.0f, 1.0f});
+        post->GetComponent<scene::MeshRendererComponent>()->SetColor({0.0f, 1.0f, 0.0f, 1.0f});
+        lamp->GetTransform()->SetLocalPosition({0.0f, 4.0f, 0.0f});
+        lamp->AddComponent<scene::ColliderComponent>();
+        shop->RemoveEntities({sign});
+        flag = shop->CreateEntity("Flag");
+        flag->SetParent(post);
+        shop_bridge.sync_and_run(shop);
+    }), "the prefab is changed");
+    check(copies.look() && copies.follow(street, &bridge) > 0, "the copies are told");
+    bool same = true, own = true;
+    for (int i = 0; i < 20; ++i) {
+        const Object& p = posts[i];
+        const auto    l = child(p, "Lamp");
+        same = same && near(p->GetTransform()->GetLocalScale().y, 2.0f) && near(p->GetTransform()->GetLocalPosition().x, static_cast<float>(i) * 10.0f) &&
+               l && near(l->GetTransform()->GetLocalPosition().y, 4.0f) && l->GetComponent<scene::ColliderComponent>() && !child(p, "Sign") && child(p, "Flag");
+        const auto colour = p->GetComponent<scene::MeshRendererComponent>()->GetColor();
+        own = own && (i % 2 ? near(colour.y, 1.0f) && near(colour.z, 0.0f) : near(colour.z, 1.0f) && near(colour.x, static_cast<float>(i) / 20.0f));
+    }
+    check(same, "20 copies have the new size, the moved lamp with its collider, the flag, and no sign");
+    check(own, "and those with a colour of their own have kept it");
+
+    // The scene is closed, the prefab changes, the scene is opened.
+    street->RemoveEntities({child(posts[3], "Flag")});
+    child(posts[4], "Lamp")->GetTransform()->SetLocalPosition({0.0f, 4.0f, 7.0f});
+    for (const auto& o : street->GetEntities()) copies.note(o, &bridge);
+    check(Io::SaveScene(scene_file, street), "the scene is saved");
+    check(save([&] { lamp->GetTransform()->SetLocalPosition({0.0f, 5.0f, 0.0f}); }), "the prefab is changed while it is closed");
+    street = Io::LoadScene(scene_file);
+    editor::EcsSceneBridge again_bridge;
+    editor::PrefabCopies   again;
+    check(street && again.follow(street, &again_bridge) > 0, "opened, the scene follows");
+    int lamps = 0, flags = 0, moved = 0;
+    for (const auto& o : street->GetEntities()) {
+        const auto at = o->GetTransform()->GetLocalPosition();
+        if (o->GetName() == "Lamp" && near(at.y, 5.0f)) { ++lamps; moved += near(at.z, 7.0f); }
+        flags += o->GetName() == "Flag";
+    }
+    check(lamps == 20 && moved == 1, "every lamp is as high as in the file, and the one that was pulled forward still is");
+    check(flags == 19, "a flag that was taken down does not come back (" + std::to_string(flags) + ")");
+
+    // Reset, and what is different is written into the file.
+    Object two;
+    for (const auto& o : street->GetEntities()) if (o->GetName() == "Lamp Post" && near(o->GetTransform()->GetLocalPosition().x, 20.0f)) two = o;
+    std::string why;
+    check(two && again.apply(two, {}, &again_bridge, &why), "the blue of one copy is applied to the prefab" + (why.empty() ? "" : ": " + why));
+    again.look();
+    again.follow(street, &again_bridge);
+    int blue = 0;
+    for (const auto& o : street->GetEntities())
+        if (o->GetName() == "Lamp Post" && near(o->GetComponent<scene::MeshRendererComponent>()->GetColor().z, 1.0f)) ++blue;
+    check(blue == 20 && again.own(two, &again_bridge).empty(), "all are blue now, and the one it came from is as the file says");
+    fs::remove_all(dir);
+}
+
 int main() {
     std::printf("=== prefab_check ===\n\n");
 
@@ -697,6 +798,7 @@ int main() {
     older_files(path);
     files_of_a_project();
     enemy_types(path);
+    copies_follow();
 
     std::error_code ec;
     std::filesystem::remove(path, ec);

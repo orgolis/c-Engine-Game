@@ -600,6 +600,11 @@ void Repositories::set_access(const std::string& repo, const std::vector<std::st
     });
 }
 
+GitAnswer ask_git(const std::string& folder, const std::vector<std::string>& words, bool may_ask) {
+    const Ran r = git(folder, words, !may_ask);
+    return {r.ok(), r.out, r.ok() ? std::string() : plain(r, Repositories::repo_of(folder))};
+}
+
 bool Repositories::has_git() {
 #ifdef _WIN32
     return !git_program().empty();

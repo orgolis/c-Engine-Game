@@ -251,16 +251,16 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 **7a · Scenes and prefabs**
 
-- [ ] **86** · [EDI-8] · Select several objects, and find one by name (M)
-- [ ] **87** · [EDI-3] · Placed prefabs follow their file (L)
-- [ ] **88** · [EDI-4] · "Why can I not see this?" (M)
-- [ ] **89** · [SHP-5] · Git in the editor (M)
+- [x] **86** · [EDI-8] · Select several objects, and find one by name (M)
+- [x] **87** · [EDI-3] · Placed prefabs follow their file (L)
+- [x] **88** · [EDI-4] · "Why can I not see this?" (M)
+- [x] **89** · [SHP-5] · Git in the editor (M)
 
 **7b · Projects and assets**
 
-- [ ] **90** · [AST-1] · Find broken references (M)
-- [ ] **91** · [AST-2] · Open a project of an older version and upgrade it (M)
-- [ ] **92** · [AST-5] · Blender and Substance round trip (M)
+- [x] **90** · [AST-1] · Find broken references (M)
+- [x] **91** · [AST-2] · Open a project of an older version and upgrade it (M)
+- [x] **92** · [AST-5] · Blender and Substance round trip (M)
 - [ ] **93** · [AST-6] · Where each asset came from, and its licence (M)
 - [ ] **94** · [AST-4] · One cook cache for several machines (M)
 - [ ] **95** · [AST-3] · BC6H for HDR textures (S)
@@ -655,38 +655,9 @@ What daily work on a larger project needs. The three blocks do not depend on eac
 
 #### 7a. Scenes and prefabs
 
-- **86 · [EDI-8]** (M) **Select several objects, and find one by name.** 66 places use
-  `selected_entity_id`. Put a small selection class in their place that knows one main
-  object and any number of others. Then selecting (Ctrl, Shift, a frame in the viewport),
-  moving and deleting together. The search field above the hierarchy can come at any time.
-  *Proof:* ten objects moved and deleted, each in one undo step. *After* NEW-5.
-- **87 · [EDI-3]** (L) **Placed prefabs follow their file.** A copy stores the file, and the
-  fields that differ, per object by permanent ID. The Inspector marks these fields, with
-  **Reset** and **Apply to prefab**. When the file changes, open scenes follow. A prefab on
-  its stage is drawn in the viewport, and one dropped there stands under the mouse, on what
-  is there. *Proof:* change the prefab: 20 copies follow and keep their own colours.
-  *After* NEW-4, NEW-2, [EDI-10].
-- **88 · [EDI-4]** (M) **"Why can I not see this?"** Go through the issue's list of reasons
-  for the selected object, and give each one a button that fixes it. *Proof:* a scene with
-  one object per reason.
-- **89 · [SHP-5]** (M) **Git in the editor.** The difference of two scenes in words first:
-  with permanent IDs the same object is recognised. Then the state of the files, committing,
-  and locks. *Proof:* "2 objects added, 1 light changed" for a real commit. *After* NEW-4.
 
 #### 7b. Projects and assets
 
-- **90 · [AST-1]** (M) **Find broken references.** One function lists every path that a file
-  mentions, for scenes, prefabs, materials, data types, `.ui`, `.lgraph` and `.seq`.
-  `gws validate` and the export use it. It also lists data files that no scene uses any
-  more. *Proof:* a project with one broken path of each kind.
-- **91 · [AST-2]** (M) **Open a project of an older version and upgrade it.** NEW-4 gives
-  scenes a version, and prefabs have one. The other files of a project get one where it is
-  missing. Upgrading makes a copy of the project first, then changes the files step by step
-  from version to version. *Proof:* projects of three old releases open and look the same.
-  *After* NEW-4.
-- **92 · [AST-5]** (M) **Blender and Substance round trip.** The asset watcher sees the
-  changed file. The import keeps the materials that were assigned, by the name of the slot.
-  *Proof:* save in Blender, see it in the editor.
 - **93 · [AST-6]** (M) **Where each asset came from, and its licence.** Two fields per asset
   in the cook database, asked for at import. The export writes the credits and warns about
   gaps. *Proof:* the test game's credits.

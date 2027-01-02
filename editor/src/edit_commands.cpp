@@ -9,12 +9,14 @@
 
 #include <imgui.h>
 
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -38,10 +40,17 @@ std::shared_ptr<schizo::scene::Entity> selected(const EditorState& st) {
 
 bool any_selected(const EditorState& st) { return selected(st) != nullptr; }
 
-// What it does to the selected object.
+// What it does to the selected objects.
 template <auto Do>
 void to_selected(EditorState& st) {
-    if (const auto o = selected(st)) Do(st, open_scene(st), {o});
+    if (const auto scene = open_scene(st)) Do(st, scene, schizo::editor::top_objects(*scene, st.selected_entity_id));
+}
+
+void select_all(EditorState& st) {
+    std::vector<uint32_t> ids;
+    for (const auto& o : open_scene(st)->GetEntities())
+        if (!o->GetParent()) ids.push_back(o->GetId());
+    st.selected_entity_id.set(ids);
 }
 
 void undo(EditorState& st) {
@@ -66,7 +75,8 @@ const EditCommand kCommands[] = {
      [](const EditorState& st) { return "Paste " + st.clipboard.copied().what; }, [](EditorState& st) { PasteObjects(st, open_scene(st)); }},
     {"Duplicate", "Ctrl+D", ImGuiMod_Ctrl | ImGuiKey_D, true, any_selected, nullptr, to_selected<DuplicateObjects>},
     {"Delete", "Delete", ImGuiKey_Delete, true, any_selected, nullptr,
-     [](EditorState& st) { if (const auto o = selected(st)) DeleteObjects(st, open_scene(st), {o}); }},
+     [](EditorState& st) { if (const auto s = open_scene(st)) DeleteObjects(st, s, schizo::editor::top_objects(*s, st.selected_entity_id)); }},
+    {"Select All", "Ctrl+A", ImGuiMod_Ctrl | ImGuiKey_A, true, [](const EditorState& st) { return open_scene(st) != nullptr; }, nullptr, select_all},
 };
 
 }  // namespace

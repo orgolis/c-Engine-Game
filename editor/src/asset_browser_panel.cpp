@@ -4,6 +4,8 @@
 
 #include "asset_browser_panel.h"
 
+#include "project_git.h"
+
 #include "logic_script_panel.h"
 #include "asset_browser_paths.h"
 #include "autosave_folder.h"
@@ -75,6 +77,20 @@ ImVec4 entry_color(const AssetEntry& e) {
 }
 
 /// "Mesh", "Weapon", "Enemy prefab".
+/// A dot where a file is new or changed since the last version, a lock where somebody else has it.
+void draw_git_mark(ImDrawList* dl, ImVec2 at, const AssetEntry& e) {
+    if (e.is_dir) return;
+    const char state = GitStateOf(e.rel_path);
+    if (const std::string who = LockedBy(e.rel_path); !who.empty()) {
+        const ImU32 red = IM_COL32(240, 90, 80, 255);
+        dl->AddRect(ImVec2(at.x - 3, at.y - 6), ImVec2(at.x + 3, at.y), red, 3.0f, 0, 1.5f);
+        dl->AddRectFilled(ImVec2(at.x - 5, at.y - 2), ImVec2(at.x + 5, at.y + 5), red, 1.0f);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s is working on this file.", who.c_str());
+    } else if (state) {
+        dl->AddCircleFilled(at, 4.0f, state == 'A' ? IM_COL32(115, 217, 128, 255) : state == 'U' ? IM_COL32(255, 128, 230, 255) : IM_COL32(242, 204, 102, 255));
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s since the last version (View > Changes)", state == 'A' ? "New" : state == 'U' ? "Changed on both sides" : "Changed");
+    }
+}
 std::string shown_type(const AssetEntry& e) { return e.prefab ? std::string(e.prefab->label) + " prefab" : e.type; }
 
 /// Does this file, or a file in this folder, define items, weapons ...?
@@ -692,6 +708,7 @@ void AssetBrowserPanel::render_entries() {
                                                    ImGuiSelectableFlags_AllowDoubleClick, ImVec2(tile_w, cell_h));
             ImDrawList* dl = ImGui::GetWindowDrawList();
             draw_entry_icon(dl, ImVec2(cur.x + (tile_w - icon) * 0.5f, cur.y + 6.0f), icon, e);
+            draw_git_mark(dl, ImVec2(cur.x + (tile_w + icon) * 0.5f, cur.y + 10.0f), e);
             dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(cur.x + 3.0f, cur.y + 6.0f + icon + 6.0f),
                         ImGui::GetColorU32(entry_color(e)), e.name.c_str(), nullptr, tile_w - 6.0f);
 
@@ -757,6 +774,7 @@ void AssetBrowserPanel::render_entries() {
             draw_entry_icon(dl, icon_tl, icon_h, e);
             dl->AddText(ImVec2(icon_tl.x + icon_h + 5.0f, icon_tl.y),
                         ImGui::GetColorU32(entry_color(e)), e.name.c_str());
+            draw_git_mark(dl, ImVec2(icon_tl.x + icon_h + 16.0f + ImGui::CalcTextSize(e.name.c_str()).x, icon_tl.y + icon_h * 0.5f), e);
             if (clicked) {
                 if (selected_ != i && on_select_asset) on_select_asset(e);
                 selected_ = i;

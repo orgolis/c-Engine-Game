@@ -123,7 +123,13 @@
 // Editor / scene headers
 #include "editor_state.h"
 #include "editor_windows.h"
+#include "prefab_in_view.h"
+#include "prefab_panel.h"
 #include "undo_commands.h"
+#include "viewport_selection.h"
+#include "why_unseen_panel.h"
+#include "project_check_panel.h"
+#include "project_git.h"
 #include "autosave.h"
 #include "debug_view.h"
 #include "photo_mode.h"        // the game stands still, the camera is free
@@ -1660,8 +1666,10 @@ void ShowMainMenuBar(EditorState& editor_state, GLFWwindow* glfw_window) {
             ImGui::MenuItem("Audio Mixer", nullptr, &editor_state.show_audio_mixer);
             ImGui::MenuItem("Extensions", nullptr, &editor_state.show_extensions);
             ImGui::MenuItem("Recordings of Play", nullptr, &editor_state.show_recordings);
+            ImGui::MenuItem("Check Project", nullptr, &editor_state.show_project_check);
 #ifdef _WIN32      // (signing in works there only, for now)
             ImGui::MenuItem("Account and Groups", nullptr, &editor_state.show_account);
+            ImGui::MenuItem("Changes (Git)", nullptr, &editor_state.show_project_git);
 #endif
             ImGui::MenuItem("Post-Processing", nullptr, &editor_state.show_post_processing);
             ImGui::MenuItem("Output (Log)", nullptr, &editor_state.show_output);
@@ -3394,7 +3402,7 @@ void ShowViewport(EditorState& editor_state) {
 
                     // First check if gizmo is visible and try to hit an axis (only in edit mode, not during play)
                     bool play_mode_check = editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying();
-                    if (editor_state.show_gizmo && editor_state.selected_entity_id != 0 && !play_mode_check) {
+                    if (editor_state.show_gizmo && editor_state.selected_entity_id != 0 && !play_mode_check && ClickIsForGizmo(editor_state, picture, mouse_pos)) {
                         auto selected_entity = scene->GetEntityById(editor_state.selected_entity_id);
                         if (selected_entity) {
                             auto selected_transform = selected_entity->GetTransform();
@@ -3456,6 +3464,7 @@ void ShowViewport(EditorState& editor_state) {
                                             editor_state.gizmo_undo_rotation = gt->GetLocalRotation();
                                             editor_state.gizmo_undo_scale    = gt->GetLocalScale();
                                             editor_state.gizmo_undo_moved    = editor_state.moved_by(gsc);
+                                            editor_state.group_drag.begin(*gsc, editor_state.selected_entity_id);
                                         }
                                     }
                                 }
@@ -3472,33 +3481,11 @@ void ShowViewport(EditorState& editor_state) {
                                     spdlog::info("Gizmo Z-axis grabbed (dist: {:.3f})", z_dist);
                                 }
                             } else {
-                                // No gizmo hit, select entity normally
-                                auto picked = schizo::editor::PickEntityAt(scene, editor_state.viewport_camera,
-                                                           viewport_x, viewport_y,
-                                                           viewport_size.x, viewport_size.y);
-                                const uint32_t closest_entity_id = picked ? picked->GetId() : 0;
-
-                                if (closest_entity_id != 0) {
-                                    editor_state.selected_entity_id = closest_entity_id;
-                                    spdlog::info("Entity selected via picking: ID {}", closest_entity_id);
-                                    gws::diag::breadcrumb("viewport click -> selected entity " +
-                                                          std::to_string(closest_entity_id));
-                                }
+                                SelectInPicture(editor_state, picture, mouse_pos);   // not on the gizmo
                             }
                         }
                     } else {
-                        // No gizmo visible or no selection, do normal entity picking
-                        auto picked = schizo::editor::PickEntityAt(scene, editor_state.viewport_camera,
-                                                   viewport_x, viewport_y,
-                                                   viewport_size.x, viewport_size.y);
-                        const uint32_t closest_entity_id = picked ? picked->GetId() : 0;
-
-                        if (closest_entity_id != 0) {
-                            editor_state.selected_entity_id = closest_entity_id;
-                            spdlog::info("Entity selected via picking: ID {}", closest_entity_id);
-                                    gws::diag::breadcrumb("viewport click -> selected entity " +
-                                                          std::to_string(closest_entity_id));
-                        }
+                        SelectInPicture(editor_state, picture, mouse_pos);
                     }
                 }
             }
@@ -3558,9 +3545,12 @@ void ShowViewport(EditorState& editor_state) {
                             selected_transform->GetWorldPosition();
                     }
 
-                    // Get mode-specific updates
+                    // Get mode-specific updates. A click on it that moves nothing changes nothing:
+                    // no mark for a changed scene, and no jump onto the grid.
+                    const bool moved = io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f;
                     auto gmode = editor_state.transform_gizmo.GetMode();
-                    if (gmode == schizo::editor::GizmoMode::Translate) {
+                    if (!moved) {
+                    } else if (gmode == schizo::editor::GizmoMode::Translate) {
                         // Translate gizmo axes are world-aligned, so update a
                         // world position even when the entity has a parent.
                         glm::vec3 current_pos = selected_transform->GetWorldPosition();
@@ -3609,7 +3599,10 @@ void ShowViewport(EditorState& editor_state) {
                         selected_transform->SetLocalScale(new_scale);
                     }
 
-                    editor_state.editor_scene->MarkModified();
+                    if (moved) {
+                        editor_state.group_drag.follow(*scene);
+                        editor_state.editor_scene->MarkModified();
+                    }
                 }
             } else if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
                 FinishGizmoDrag(editor_state);
@@ -3705,6 +3698,7 @@ void ShowViewport(EditorState& editor_state) {
                 ndl->AddText(at, IM_COL32(240, 240, 240, 255), note);
             }
         }
+        if (show_tools) ShowSelection(editor_state, picture);
         ImGui::End();
     }
 }
@@ -5491,6 +5485,7 @@ int main(int argc, char** argv) {
         schizo::editor::AssetMeshCache asset_cache;
         // The scene as a list of draws. It keeps what it found in the caches above.
         schizo::editor::SceneDraws scene_draws;
+        PrefabInView prefab_in_view;
 
         // Per-entity skinned characters (SkinnedMeshComponent). Keyed by entity
         // so two characters animate independently; see skinned_actor_cache.h.
@@ -5905,6 +5900,7 @@ int main(int argc, char** argv) {
         projects_registry.load();
 
         g_editor_state = &editor_state;
+        editor_state.models = &asset_cache;
         // The map's picture: a new one each time something on it changed. The one before the last is
         // no longer in any frame under way.
         auto map_pictures = std::make_shared<std::vector<UiImage>>();
@@ -8840,6 +8836,18 @@ int main(int argc, char** argv) {
                             c.y += ftc->SampleHeightLocal(0.0f, 0.0f);
                             fit = 0.6f;   // flat and seen from above: it may fill the view
                         }
+                        // Several: all of them.
+                        glm::vec3 low = c - radius, high = c + radius;
+                        for (const uint32_t other : editor_state.selected_entity_id.others())
+                            if (const auto o = fsc->GetEntityById(other); o && !o->GetComponent<schizo::scene::TerrainComponent>()) {
+                                const glm::vec3 at = o->GetTransform()->GetWorldPosition();
+                                const float     r  = std::max(1.0f, glm::length(o->GetTransform()->GetWorldScale()) * 0.5f);
+                                low = glm::min(low, at - r); high = glm::max(high, at + r);
+                            }
+                        if (editor_state.selected_entity_id.size() > 1) {
+                            c      = (low + high) * 0.5f;
+                            radius = glm::length(high - low) * 0.5f;
+                        }
                         // Keep the current view direction, unless it looks up.
                         glm::vec3 dir = vcam.GetForward();
                         if (dir.y > -0.2f) dir = glm::normalize(glm::vec3(dir.x, -0.45f, dir.z));
@@ -10817,9 +10825,12 @@ int main(int argc, char** argv) {
             if (test_hide_vp > 0 && frame_count <= test_hide_vp)
                 editor_state.show_viewport = frame_count >= test_hide_vp;
             { GWS_PROFILE_ZONE("ui_viewport");    ShowViewport(editor_state); }
-            { GWS_PROFILE_ZONE("ui_hierarchy");   ShowSceneHierarchy(editor_state); }
+            { GWS_PROFILE_ZONE("ui_hierarchy");   ShowSceneHierarchy(editor_state);
+              ShowWhyUnseen(editor_state); ShowProjectCheck(editor_state);
+              ShowProjectGit(editor_state, &editor_state.show_project_git); }
             { GWS_PROFILE_ZONE("ui_inspector");   ShowInspector(editor_state);
-              EndEditFrame(editor_state); }
+              EndEditFrame(editor_state);
+              FollowPrefabs(editor_state); }
             { GWS_PROFILE_ZONE("ui_assetbrowser"); ShowAssetBrowser(editor_state); }
             { GWS_PROFILE_ZONE("ui_playback");    ShowPlaybackControls(editor_state); }
             if (editor_state.show_audio_mixer) {
@@ -12183,7 +12194,7 @@ int main(int argc, char** argv) {
                     // GWS_TEST_SELECT=<entity id>: that object selected, to look at
                     // its Inspector.
                     if (const char* sel = std::getenv("GWS_TEST_SELECT"))
-                        editor_state.selected_entity_id = static_cast<decltype(editor_state.selected_entity_id)>(std::atoll(sel));
+                        editor_state.selected_entity_id = static_cast<uint32_t>(std::atoll(sel));
                     // GWS_TEST_TERRAIN_TOOL=sculpt|paint|water|foliage|biome: the first terrain
                     // selected with that tool on, to look at the viewport toolbar.
                     if (const char* tt = std::getenv("GWS_TEST_TERRAIN_TOOL"))
@@ -12472,10 +12483,12 @@ int main(int argc, char** argv) {
                                       -glm::vec3(cam.view[0][2], cam.view[1][2], cam.view[2][2]), schizo::editor::player_places(editor_state),
                                       static_cast<uint64_t>(render_settings.model_memory_mb) << 20, rt_scene && rt_scene->get_instance_count() > 0});
               mat_cache.frame(cmd, &device, &texture_manager);
-              scene_draws.build(editor_scene.GetScene(),
-                                {prim_cache, mat_cache, asset_cache, terrain_meshes, terrain_materials, material_assets,
-                                 &ecs_bridge, &device, mat_pool, &texture_manager, cam.position},
-                                opaque_draws, transparent_draws); }
+              const schizo::editor::SceneDraws::From from{prim_cache, mat_cache, asset_cache, terrain_meshes, terrain_materials, material_assets,
+                                                          &ecs_bridge, &device, mat_pool, &texture_manager, cam.position};
+              prefab_in_view.before(editor_state, scene_draws);
+              scene_draws.build(editor_scene.GetScene(), from, opaque_draws, transparent_draws);
+              prefab_in_view.add(editor_state, from, {cam.position, -glm::vec3(cam.view[0][2], cam.view[1][2], cam.view[2][2]), editor_state.viewport_camera.GetFovDegrees()},
+                                 opaque_draws, transparent_draws); }
             if (render_scene) {
                 // Biome atmosphere: blend each biome's ambient light and fog in
                 // by how much of it is under the camera. Fog is changed only
@@ -14114,6 +14127,7 @@ int main(int argc, char** argv) {
 
         // Scene geometry — caches must release their meshes + materials
         // before the descriptor pool / layout are destroyed.
+        prefab_in_view.clear();
         scene_draws.clear();          // it has materials of the first
         mat_cache.clear();
         material_assets.clear();

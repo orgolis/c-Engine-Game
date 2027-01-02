@@ -12,6 +12,7 @@
 #include "play_mode.h"
 #include "prefabs.h"
 #include "project.h"
+#include "project_git.h"
 #include "project_paths.h"
 #include "save_files.h"
 #include "scene.h"
@@ -136,6 +137,14 @@ ed::UnsavedWork unsaved(EditorState& st, const DocumentKind& k) {
             [&st, &k](const std::string& file) { return write_file(file, k.text(st)); }};
 }
 
+/// "", or that somebody else works on the file that was just saved.
+std::string and_who_has_it(const std::string& path) {
+    std::error_code   no;
+    const auto        rel = std::filesystem::relative(ed::utf8_path(path), no).generic_u8string();
+    const std::string who = no ? std::string() : LockedBy(std::string(rel.begin(), rel.end()));
+    return who.empty() ? "" : ". But " + who + " has locked it and is working on it: only one of you two can send it";
+}
+
 }  // namespace
 
 bool SaveSceneTo(EditorState& st, const std::string& path) {
@@ -147,7 +156,7 @@ bool SaveSceneTo(EditorState& st, const std::string& path) {
     const std::string file = schizo::scene::to_utf8(path);
     if (st.editor_scene->SaveScene(file)) {
         st.scene_not_saved.clear();
-        st.set_status("Saved " + file.substr(file.find_last_of("/\\") + 1));
+        st.set_status("Saved " + file.substr(file.find_last_of("/\\") + 1) + and_who_has_it(file));
         return true;
     }
     st.scene_not_saved     = file;
@@ -201,6 +210,7 @@ bool SaveDocument(EditorState& st, ed::DocumentFile& d) {
         }
         d.saved_text = text;
         d.dirty      = false;
+        if (const std::string who = and_who_has_it(d.path); !who.empty()) st.set_status("Saved" + who);
         if (k.saved) k.saved(st, d.path, text);
         return true;
     }

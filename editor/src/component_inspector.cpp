@@ -1324,6 +1324,130 @@ std::vector<uint8_t> component_state(EcsSceneBridge& bridge, const schizo::scene
     return at ? object_state(*at.world, static_cast<ecs::Entity>(at.entity)) : std::vector<uint8_t>{};
 }
 
+std::vector<uint8_t> component_state_for_another(const CoalescedEdit& made, const std::vector<uint8_t>& its, bool& all) {
+    const auto before = get_states(made.before), after = get_states(made.after);
+    auto states = get_states(its);
+    const auto find = [](auto& v, const std::string& name) {
+        const auto it = std::find_if(v.begin(), v.end(), [&](const ComponentState& c) { return c.name == name; });
+        return it == v.end() ? nullptr : &*it;
+    };
+    for (const auto& now : after) {
+        const ComponentState* was = find(before, now.name);
+        ComponentState*       own = find(states, now.name);
+        const bool added = now.present && (!was || !was->present);
+        if (!now.present) { if (own) *own = now; continue; }
+        if (added)        { if (!own) states.push_back(now); continue; }
+        const auto* ct = ecs::find_authorable(now.name.c_str());
+        if (!own || !ct || was->bytes == now.bytes) continue;
+        if (own->bytes == was->bytes) { own->bytes = now.bytes; continue; }
+        if (!ct->type) { all = false; continue; }
+        // Three of them side by side, in a world that nobody sees.
+        ecs::World w;
+        void* c[3] = {};
+        ecs::Entity e[3];
+        for (ecs::Entity& one : e) { one = w.create(); ct->add(w, one); }
+        const std::vector<uint8_t>* from[3] = {&was->bytes, &now.bytes, &own->bytes};
+        for (int i = 0; i < 3; ++i) {
+            c[i] = ct->get(w, e[i]);
+            if (c[i]) ecs::deserialize_authorable(*ct, c[i], from[i]->data(), from[i]->size());
+        }
+        if (!c[0] || !c[1] || !c[2]) { all = false; continue; }
+        for (const auto& f : ct->type->fields) {
+            const auto at = [&](int i) { return static_cast<char*>(c[i]) + f.offset; };
+            if (std::memcmp(at(0), at(1), f.size) != 0) std::memcpy(at(2), at(1), f.size);
+        }
+        own->bytes = ecs::serialize_authorable(*ct, c[2]);
+    }
+    std::vector<uint8_t> out;
+    for (const auto& s : states) if (s.present) put_state(out, s);
+    return out;
+}
+
+std::vector<uint8_t> component_state(const std::vector<std::string>& lines) {
+    ecs::World w;
+    std::vector<uint8_t> out;
+    if (lines.empty()) return out;
+    // In the order of the types, as for an object in the world.
+    for (const auto& ct : ecs::authorable_components())
+        for (const std::string& line : lines) {
+            const std::size_t tab = line.find('\t');
+            if (tab == std::string::npos || line.compare(0, tab, ct.name) != 0) continue;
+            const ecs::Entity e = w.create();
+            ct.add(w, e);
+            void* comp = ct.get(w, e);
+            if (!comp) { put_state(out, {ct.name, true, {}}); continue; }
+            const auto bytes = ecs::from_hex(line.substr(tab + 1));
+            ecs::deserialize_authorable(ct, comp, bytes.data(), bytes.size());
+            put_state(out, {ct.name, true, ecs::serialize_authorable(ct, comp)});
+        }
+    return out;
+}
+
+// A component that is made of fields, twice side by side in a world that nobody sees.
+// `each`: one field, in the first and in the second. Returns the second as bytes.
+template <class Each>
+static std::optional<std::vector<uint8_t>> by_field(const std::string& name, const std::vector<uint8_t>& first, const std::vector<uint8_t>& second, Each&& each) {
+    const auto* ct = ecs::find_authorable(name.c_str());
+    if (!ct || !ct->type || ct->serialize) return std::nullopt;
+    ecs::World w;
+    const ecs::Entity a = w.create(), b = w.create();
+    ct->add(w, a);
+    ct->add(w, b);
+    void *pa = ct->get(w, a), *pb = ct->get(w, b);
+    if (!pa || !pb) return std::nullopt;
+    ecs::deserialize_authorable(*ct, pa, first.data(), first.size());
+    ecs::deserialize_authorable(*ct, pb, second.data(), second.size());
+    for (const auto& f : ct->type->fields) each(f, static_cast<char*>(pa) + f.offset, static_cast<char*>(pb) + f.offset);
+    return ecs::serialize_authorable(*ct, pb);
+}
+
+static const ComponentState* state_called(const std::vector<ComponentState>& all, const std::string& name) {
+    const auto it = std::find_if(all.begin(), all.end(), [&](const ComponentState& c) { return c.name == name; });
+    return it == all.end() ? nullptr : &*it;
+}
+
+std::vector<std::string> own_components(const std::vector<uint8_t>& file, const std::vector<uint8_t>& its) {
+    std::vector<std::string> own;
+    if (file == its) return own;
+    const auto there = get_states(file), here = get_states(its);
+    for (const auto& c : here) {
+        if (c.name == "Save Id") continue;
+        const ComponentState* in_file = state_called(there, c.name);
+        if (!in_file) { own.push_back("+*" + c.name); continue; }
+        if (in_file->bytes == c.bytes) continue;
+        const std::size_t before = own.size();
+        by_field(c.name, in_file->bytes, c.bytes, [&](const auto& f, const char* a, const char* b) {
+            if (std::memcmp(a, b, f.size) != 0) own.push_back("*" + c.name + "#" + f.name);
+        });
+        if (own.size() == before) own.push_back("*" + c.name);
+    }
+    for (const auto& c : there)
+        if (c.name != "Save Id" && !state_called(here, c.name)) own.push_back("-*" + c.name);
+    return own;
+}
+
+std::vector<uint8_t> components_to_follow(const std::vector<uint8_t>& file, const std::vector<uint8_t>& its, const std::vector<std::string>& own) {
+    std::vector<uint8_t> out;
+    if (file == its) return out;
+    const auto is_own = [&](const std::string& what) { return std::find(own.begin(), own.end(), what) != own.end(); };
+    const auto there = get_states(file), here = get_states(its);
+    for (const auto& c : there) {
+        if (c.name == "Save Id" || is_own("*" + c.name)) continue;
+        const ComponentState* now = state_called(here, c.name);
+        if (!now) { if (!is_own("-*" + c.name)) put_state(out, c); continue; }
+        if (now->bytes == c.bytes) continue;
+        // The file's, with the fields that are its own.
+        auto bytes = by_field(c.name, now->bytes, c.bytes, [&](const auto& f, const char* mine, char* to) {
+            if (is_own("*" + c.name + "#" + f.name)) std::memcpy(to, mine, f.size);
+        });
+        ComponentState next{c.name, true, bytes ? std::move(*bytes) : c.bytes};
+        if (next.bytes != now->bytes) put_state(out, next);
+    }
+    for (const auto& c : here)
+        if (c.name != "Save Id" && !state_called(there, c.name) && !is_own("+*" + c.name)) put_state(out, {c.name, false, {}});
+    return out;
+}
+
 bool apply_component_state(EcsSceneBridge& bridge, const schizo::scene::Entity& object,
                            const std::vector<uint8_t>& state) {
     const auto at = bridge.components_of(object, /*make=*/true);

@@ -43,6 +43,22 @@ std::string keep_changed_components(CoalescedEdit& edit);
 /// (CoalescedEdit) is made of.
 std::vector<uint8_t> component_state(EcsSceneBridge& bridge, const schizo::scene::Entity& object);
 
+/// The state of another object, `its`, after the same change: of each component that was edited
+/// the fields that are different, and it loses or gets what was removed or added. `all` is false
+/// when something could not be: a list (attributes, items) is taken over as a whole, and only by
+/// an object whose list was the same before.
+std::vector<uint8_t> component_state_for_another(const CoalescedEdit& made, const std::vector<uint8_t>& its, bool& all);
+
+/// The same of what a file says ("Name<tab>its bytes in hex"), as this version writes it.
+std::vector<uint8_t> component_state(const std::vector<std::string>& lines);
+
+/// What of an object's components (`its`) is not as a prefab's file has it: "*Health#max" for a
+/// field, "*Inventory" for a component that is a list, "+*Health" for one that only the object
+/// has, "-*Health" for one that only the file has. Its Save Id is always its own.
+std::vector<std::string> own_components(const std::vector<uint8_t>& file, const std::vector<uint8_t>& its);
+/// The components that change when the object takes over what the file says, except for `own`.
+std::vector<uint8_t> components_to_follow(const std::vector<uint8_t>& file, const std::vector<uint8_t>& its, const std::vector<std::string>& own);
+
 // Puts the components in `state` (a reported edit's before or after) back on
 // `object`: those it names as absent are removed. Where they are is looked up
 // now, not when the edit was made: its ECS entity is another one after a delete

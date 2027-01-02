@@ -124,6 +124,7 @@ std::vector<unsigned char> to_bytes(const ReadyModel& model) {
         o.one(l.numbers);
         o.one(l.pictures);
         o.one(static_cast<uint8_t>(l.blend));
+        o.text(l.name);
     }
     o.count(model.draws.size());
     for (const ReadyModel::Draw& d : model.draws) {
@@ -173,6 +174,7 @@ std::unique_ptr<ReadyModel> from_bytes(const std::vector<unsigned char>& bytes) 
         l.numbers  = i.one<MaterialUniforms>();
         l.pictures = i.one<std::array<int, 5>>();
         l.blend    = i.yes();
+        i.text(l.name);
         for (const int p : l.pictures) i.ok = i.ok && p >= -1 && p < static_cast<int>(model->pictures.size());
     }
     model->draws.resize(i.count(sizeof(glm::mat4)));

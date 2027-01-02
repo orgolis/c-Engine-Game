@@ -3,13 +3,16 @@
 // ============================================================================
 // Prefabs in the editor: an object with all it has and everything below it, as a
 // file of its own that can be placed as often as you like. The file has the format
-// of a scene (scene_serializer.cpp). A placed one is a copy: it does not follow
-// later changes of the file.
+// of a scene (scene_serializer.cpp). A placed one is a copy that follows its file
+// (prefab_copies.h).
 // ============================================================================
 
 #include "prefab_files.h"
 
+#include <glm/glm.hpp>
+
 #include <memory>
+#include <optional>
 #include <string>
 
 struct EditorState;                       // editor_state.h
@@ -22,8 +25,10 @@ std::string SaveAsPrefab(EditorState& st, const std::shared_ptr<schizo::scene::E
                          const std::string& folder = schizo::editor::kPrefabFolder);
 
 /// Places a prefab in the open scene where it was saved, or below `parent`, as one undo
-/// step. False when that did not work; the status line says why.
-bool PlacePrefab(EditorState& st, const std::string& path, const std::shared_ptr<schizo::scene::Entity>& parent = nullptr);
+/// step. `on`: it stands on this place of the world instead. False when that did not work; the
+/// status line says why.
+bool PlacePrefab(EditorState& st, const std::string& path, const std::shared_ptr<schizo::scene::Entity>& parent = nullptr,
+                 const std::optional<glm::vec3>& on = std::nullopt);
 
 /// The prefab that is selected in the asset browser, on its stage: a scene of its own, with
 /// gameplay components of its own (EditorState::prefab_stage). The Inspector shows it like

@@ -58,6 +58,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -649,6 +650,31 @@ int main(int, char** argv) {
         }
         check(n > 50 && unread.empty(), "what the Inspector sets, something reads (" + std::to_string(n) + " settings)" + (unread.empty() ? "" : ": nothing reads" + unread));
         check(null.empty(), "every widget has a value" + (null.empty() ? std::string() : ": " + null.front()));
+    }
+
+    // ---- the same change on another object that is selected with it -------------
+    {
+        scene::Entity *a = make("A"), *b = make("B"), *c = make("C");
+        bridge.sync_and_run(scn);
+        const auto health = [&](scene::Entity* o) -> ecs::Health* {
+            const auto at_o = bridge.components_of(*o, /*make=*/true);
+            return at_o.world->try_get<ecs::Health>(static_cast<ecs::Entity>(at_o.entity));
+        };
+        for (auto [o, now, most] : {std::tuple{a, 50.0f, 100.0f}, {b, 70.0f, 200.0f}}) {
+            const auto at_o = bridge.components_of(*o, /*make=*/true);
+            auto& h = at_o.world->add<ecs::Health>(static_cast<ecs::Entity>(at_o.entity));
+            h.current = now;
+            h.max     = most;
+        }
+        editor::CoalescedEdit made;
+        made.before = editor::component_state(bridge, *a);
+        health(a)->max = 300.0f;
+        made.after = editor::component_state(bridge, *a);
+        bool whole = true;
+        editor::apply_component_state(bridge, *b, editor::component_state_for_another(made, editor::component_state(bridge, *b), whole));
+        check(whole && health(b)->max == 300.0f && health(b)->current == 70.0f, "of a component the field that was changed is changed on another object, and no other");
+        editor::apply_component_state(bridge, *c, editor::component_state_for_another(made, editor::component_state(bridge, *c), whole));
+        check(!health(c), "one without the component does not get it");
     }
 
     ImGui::DestroyContext();
