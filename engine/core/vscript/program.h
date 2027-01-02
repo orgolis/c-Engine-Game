@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace schizo::vs {
@@ -76,6 +77,7 @@ enum Op : uint16_t {
     OP_MKSTRUCT, // R[a] = struct of type T[c] with fields R[b .. b+d)
     OP_FIELD,    // R[a] = field c of struct R[b]; the default of T[d] when the struct has no such field yet
     OP_SETFIELD, // field c of struct R[a] = R[b], in place
+    OP_AKEY,     // R[a] = key R[c] of map R[b], counted from 0
     OP_COUNT_,
 };
 
@@ -95,6 +97,7 @@ struct FnInfo {
     int  result_base = 0;
     bool pure = false;
     std::vector<Value> proto; // initial value of every register
+    std::vector<std::pair<std::string, int>> named;   // debug information: parameters and local variables, and their registers
     std::vector<int>   boxed; // registers whose initial value must be deep-copied per frame (arrays, structs)
 };
 
@@ -115,9 +118,12 @@ struct VarInfo {
     bool        exposed = false;
 };
 
+/// A node, as its author knows it. One inside a macro is in the macro's graph, and `use` says
+/// for which of the places that use the macro this was compiled.
 struct Where {
     int32_t graph = -1;
     int32_t node = 0;
+    int32_t use = 0;          // 0: not in a macro; else Program::uses[use - 1] is the node that uses it
 };
 
 /// A Timeline node: a value that runs from 0 to 1 over a duration, with a flow
@@ -140,6 +146,13 @@ struct NodeOutputs {
     int32_t node = 0;
     int32_t fn = 0;
     int32_t base = 0;
+    int32_t use = 0;          // (see Where)
+};
+
+/// A member of a struct, for showing a value as text.
+struct FieldInfo {
+    std::string name;
+    Type        type;
 };
 
 struct Program {
@@ -161,11 +174,20 @@ struct Program {
     std::vector<NodeOutputs> outputs;  // debug information, one entry per node that keeps outputs
     std::vector<TimelineInfo> timelines;
     std::vector<std::vector<std::string>> enums;   // the names of each enum's choices, for showing a value as text
+    std::vector<std::vector<FieldInfo>> structs;      // and the members of each struct
+    std::vector<std::string> enum_names, struct_names;   // what they are called: how two scripts tell that they mean the same
+    std::vector<Where>     uses;       // every node that uses a macro, also those in other macros
+    std::vector<std::string> interfaces;   // the names of the interfaces the script promises to have (interface.h)
 
-    const NodeOutputs* find_outputs(int graph, int node) const {
-        for (const NodeOutputs& o : outputs)
-            if (o.graph == graph && o.node == node) return &o;
-        return nullptr;
+    /// `use`: which use of a macro, when the node is in one; the first when that one has none.
+    const NodeOutputs* find_outputs(int graph, int node, int use = 0) const {
+        const NodeOutputs* any = nullptr;
+        for (const NodeOutputs& o : outputs) {
+            if (o.graph != graph || o.node != node) continue;
+            if (o.use == use) return &o;
+            if (!any) any = &o;
+        }
+        return any;
     }
 
     int find_event(std::string_view n) const {

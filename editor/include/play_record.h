@@ -42,11 +42,28 @@ public:
     bool replays() const;
     bool records() const;
 
+    // ---- to another place in what is played back
+    /// Goes to this second. There is no way back in a game, so what lies before the place it
+    /// stands at starts once more. On the way nothing is drawn, and nothing is left out of the
+    /// game either: it is the same one there as in the recording.
+    void go_to(EditorState& st, double second);
+    /// On the way: the loop draws no picture and waits for no screen.
+    bool on_the_way() const;
+    /// How long what is played back is, in seconds.
+    double length() const;
+    /// From here on whoever sits at the computer plays. Stop ends it as it ends a replay:
+    /// nothing of it is kept.
+    void take_over();
+
+    /// The file that is being written, in UTF-8, with the frame the program dies in. For a
+    /// crash report; empty: none, or called from another thread than the loop's.
+    std::string dying() noexcept;
+
     // ---- where Play begins and ends (play_mode.cpp)
     /// True: this Play is recorded or played back, and begins at the top of the next frame. Then
     /// its first frame is a whole one, wherever in a frame it was asked for.
     bool begins_later(EditorState& st);
-    bool begins() const { return asked_; }
+    bool begins() const { return asked_ > 0; }
     /// Before the world is made. Gives back the scene to play: another one when the
     /// recording was made with another.
     std::shared_ptr<scene::Scene> begin(EditorState& st, const std::shared_ptr<scene::Scene>& scene);
@@ -73,11 +90,14 @@ private:
     struct Run;
     struct Row { std::filesystem::path file; std::string when, scene, size; };
     void read_rows(const EditorState& st);
+    void time_line(EditorState& st);
 
     std::unique_ptr<Run>  run_;           // while one is recorded or played back
     std::filesystem::path next_file_;     // what the next Play is recorded to
     std::filesystem::path next_replay_;   // what the next Play comes from
-    bool                  asked_ = false, at_top_ = false;
+    double                next_goal_ = 0.0;   // and how far it goes at once
+    int                   asked_ = 0;      // frames until it begins: one in which nothing is played comes first
+    bool                  at_top_ = false;
     std::string           result_;
     Came                  came_ = Came::Nothing;
     std::vector<Row>      rows_;

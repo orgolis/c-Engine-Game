@@ -2,7 +2,7 @@
 
 A logic graph is a script drawn as nodes and wires. It runs on an entity like a
 Python, C++ or C# script does. This page covers how to use the editor and how
-the core works. What is still missing is at the end.
+the core works.
 
 **Scenes from v0.9.54 or older.** A scene could have a logic graph of its own then
 (`north.scene.logic`), with a panel for it. When such a scene is opened, the editor makes a
@@ -12,7 +12,7 @@ with that. Three small things differ: an event arrives a frame later, a Delay th
 waiting is not started a second time, and a variable that got values of several types has one
 type now.
 
-Code: `engine/core/vscript/`. Checks: `tools/vscript_check` (128 checks) for the
+Code: `engine/core/vscript/`. Checks: `tools/vscript_check` for the
 core, `tools/script_check` for graphs running on entities.
 
 ## In the editor today
@@ -167,10 +167,61 @@ starts.
   struct (Set Member changes the variable) and storing it in a variable copies
   it.
 
-Types belong to the script that declares them. Sent to another script (an
-event argument, a function call) an enum goes by its number and a struct by
-the order of its members. Only the last type in the list can be removed, and
-only when nothing is of that type, because types are told apart by position.
+Types belong to the script that declares them. On the way to another script
+they are matched by name: an enum's choice by what it is called, a struct
+member by member. A struct the other script does not have arrives as its
+default. A type can be removed when nothing is of it.
+
+**Several values in one variable.** Beside a variable's type is how many it
+keeps:
+
+| Kind | What it is | Nodes |
+|------|------------|-------|
+| array | Several, in the order they were added | Array: Add, Get, Length, Contains, For Each, ... |
+| set | Several, each only once | Set: Has, Count, Add, Remove, Items, Both, Either, Only in A, For Each |
+| map by text, by number or by object | Each value under a key: `price["iron"]` = 12 | Map: Get (with **Found**), Has, Set, Remove, Keys, Values, Count, For Each |
+
+What is in them at the start is filled in under the variable, key by key; a
+struct's members likewise, and a struct's definition gives each member its
+default. They go through the saved game like everything else. A set and a map
+are kept in order, so For Each always goes the same way.
+
+**Macros** (side panel, "+ Macro"). A macro is nodes under one name, put in the
+place of every node that uses it. Use one where a function does not do:
+
+| | Function | Macro |
+|---|---|---|
+| Flow pins | One in, one out | As many as it needs, each with a name: In, Reset; Big, Small |
+| Delay, Timeline inside | No | Yes, where the graph that uses it may wait |
+| Do Once, Gate, local variables inside | Start new with each call | Each place that uses it has its own, and in an event graph they keep their state |
+| A pin of any type | No | Yes: **any type** takes what it is wired to |
+| An input | Worked out once, when it is called | Worked out each time a node inside asks for it |
+| Calls itself | Yes | No |
+| On another object | Yes | No |
+
+Its pins are in the side panel; a flow pin is one of the type **flow**. Macros
+come along from libraries and parents. **Collapse to a macro** in a node's menu
+makes one of the selected nodes, also where the flow comes in or goes out at
+several places. Double-click a macro or a function call to open it.
+
+**Interfaces** (side panel, "Interfaces"). An interface says what an object can
+do without saying how: everything that can be opened has `open`. It is a script
+of its own with the box **This script is an interface** ticked. Its functions
+and custom events are the list of what others promise.
+
+1. Make a script `openable`, tick the box, give it a function `open` with its
+   inputs and outputs. What the function does is what happens where a script
+   has none of its own.
+2. In the door's script choose **promise an interface... > openable**. The list
+   shows what the script has (+), does not have (-) and has with other pins
+   (!). **Add** makes the function with the right pins.
+3. Any script can now call **open of an object** from the palette, on whatever
+   it has in hand. On an object that does not promise it nothing happens.
+   **Implements Interface** asks first, **Objects with Interface** finds all of
+   them.
+
+The pins of such a call are always those of the interface. Change them there,
+and every caller has the new ones; a wire stays where the pin kept its type.
 
 **Parent scripts and libraries** (side panel, "Parent and libraries").
 
@@ -181,8 +232,8 @@ only when nothing is of that type, because types are told apart by position.
   as **Call parent's X** in the palette. A call inside the parent to a
   function the child replaced runs the child's. An "archer" and a "brute" can
   both be children of an "enemy" script and differ only where they need to.
-- A script can list **libraries**: script files whose functions it can call
-  like its own. Only functions come along.
+- A script can list **libraries**: script files whose functions and macros it
+  can use like its own. Only those come along.
 
 Paths are written like a Script component's (project-relative), or relative to
 the script that names them. A breakpoint set in the parent's file stops every
@@ -202,6 +253,42 @@ error: nothing happens, and a read gives the type's default. Every script in
 the scene is loaded before any Begin Play runs, so Begin Play may send to
 another object. That object's own Begin Play may not have run yet.
 
+## Finding your way in a large script
+
+**Find** (Ctrl+F) opens a strip under the graph. It looks through node titles,
+the values on their pins, notes, comment boxes and what the script declares;
+"In all scripts of the project" takes in every other `.lgraph` too. Click a
+line and the graph opens at that node. The button **uses** at a variable,
+**Find uses** at a function, and the same entry in a node's menu list every
+node that uses that variable, function, event or dispatcher.
+
+**Collapse to a function** (a node's menu, with the nodes selected) moves the
+nodes into a function and puts one call in their place. What came in over wires
+becomes its inputs, what other nodes need its outputs; the script does the same
+as before. Without flow pins among them it becomes a pure function. It says why
+when it is not possible: an event and a node that waits (Delay, Timeline)
+cannot be in a function, and the flow has to come in at one place and go out at
+one place. A macro has neither of the last two limits.
+
+**Watch** shows values while the game plays. Type a variable's name or
+something worked out from several:
+
+| Typed | Shows |
+|-------|-------|
+| `health / max_health * 100` | A number |
+| `not open and key == "red"` | true or false |
+| `state` · `state == "Chase"` | An enum's choice by its name |
+| `velocity.x` · `length(velocity)` · `distance(a, b)` | Parts and lengths of vectors |
+| `bag.count` · `bag[0].name` | What is in an array, a struct's member |
+
+Also `+ - * / %`, `< <= > >= !=`, `or`, brackets, `abs`, `min`, `max`, `round`.
+**Watch its values** in a node's menu keeps that node's outputs in the list.
+
+While a script is stopped at a breakpoint, **Calls** beside it lists how it got
+there: the function or macro it stopped in, what called it, up to the event.
+Click one to see that graph with its values; the watches then also know that
+function's parameters and local variables.
+
 ## The pieces
 
 | File | What it is |
@@ -213,6 +300,11 @@ another object. That object's own Begin Play may not have run yet.
 | `vm.h` | `VM`: runs programs for any number of `Instance`s. An explicit frame stack, so it can pause and resume |
 | `stdlib.cpp` | The nodes that need no engine: flow, variables, functions, events, maths, vectors, strings, arrays |
 | `link.h` | Parent scripts and libraries: several script files become the one script the compiler is given, each graph remembering its file |
+| `find.h` | Finding words and uses, and giving a parameter another name on every wire |
+| `collapse.h` | Nodes become a function or a macro, and the node that uses it |
+| `macro.h` | Writes macros out, before anything is compiled |
+| `interface.h` | What a script promises: comparing, adding what is missing, the pins of a call |
+| `watch.h` | Works out an expression over a running script's values |
 | `io.h` | Text format `VSCRIPT 2`: one record per line, tab-separated. Also copy and paste: a selection is the same text |
 
 ## Rules an author can rely on
@@ -236,8 +328,9 @@ transfers.
 - **Timeline** keeps its position when stopped: Play and Reverse go on from
   where it is. Its Duration and Loop pins are read when a flow input runs, not
   every frame.
-- **Arrays** are shared when read and copied when written: `Get list` then
-  `Add` changes the variable; `Set other = list` makes an independent copy.
+- **Arrays, sets and maps** are shared when read and copied when written: `Get
+  list` then `Add` changes the variable; `Set other = list` makes an
+  independent copy.
 - **Conversions on a wire:** Int to Float, Bool to Int or Float, anything to
   String. Float to Int is allowed with a warning (it truncates).
 - **Run-time mistakes do not stop the game.** A bad array index or a division
@@ -253,6 +346,11 @@ transfers.
 
 Function 0 of a program is the event unit: every event graph, compiled
 together. Functions 1..n are the script's functions.
+
+Macros are gone by then: each use was replaced by the macro's nodes. A node made
+for that keeps the place its author knows it by, the macro's graph and which
+use it is (`Where`, `Program::uses`). Messages, breakpoints and the debugger go
+by that.
 
 Each (node, flow input) is a block. A block evaluates its data inputs, does
 its work, and jumps to the next block or emits `END`. `END` pops a
@@ -295,8 +393,11 @@ A leading `Context&` parameter is not a pin. Several outputs are a
   while off.
 - **Debug information** (`Program::outputs`): where each flow node keeps its
   data outputs. An event graph's registers live as long as the instance, so
-  its pins can be read at any time; a function's only while it is the paused
-  frame.
+  its pins can be read at any time; a function's only while it is stopped or
+  waits for one it called. `FnInfo::named` has the registers of a function's
+  parameters and local variables, `VM::calls()` the calls that led to a stop.
+- **Watches** (`watch.h`): `work_out()` reads what somebody typed and never
+  runs a node, so looking changes nothing.
 - **The host** (`script_host_logic.cpp`) implements `LogicDebugger`
   (`editor/include/logic_debug.h`), which is all the graph editor sees.
   Compiled programs are shared per file, so a breakpoint on the file reaches
@@ -304,16 +405,3 @@ A leading `Context&` parameter is not a pin. Several outputs are a
 - **The game.** `main.cpp` pauses playback when the VM stops and resumes it
   when the VM continues. A paused game does not update its scripts, in any
   language.
-
-## Not built yet
-
-- Macros, and interfaces. Call Function of Entity and Send Event to Entity
-  already reach any script by name, which covers what an interface is used for.
-- Maps and sets, and editing a struct variable's default member by member.
-  `Type::sub`, `Kind::Enum` and `Kind::Struct` are reserved for them.
-- Collision events, which need contact events from the physics first.
-- Nodes that read and write component properties.
-- Watch expressions and a call stack view in the debugger.
-- Collapsing nodes to a function, and find in graph.
-
-Their place in the order of work is in [ENGINE_PLAN.md](../ENGINE_PLAN.md).

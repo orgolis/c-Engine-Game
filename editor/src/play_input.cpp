@@ -200,6 +200,15 @@ const PlayInput::Menus& PlayInput::read_menus(float x, float y, float w, float h
     return menus_;
 }
 
+void PlayInput::dying() noexcept {
+    if (!records() || !in_frame_) return;
+    try {
+        in_frame_ = false;
+        writer_->frame(now_);
+        out_.flush();
+    } catch (...) {}
+}
+
 void PlayInput::end_frame(const std::function<playtest::TapeSum()>& sum) {
     if (!std::exchange(in_frame_, false) || mode_ == Mode::Live) return;
     if (records()) {
@@ -211,7 +220,7 @@ void PlayInput::end_frame(const std::function<playtest::TapeSum()>& sum) {
             ++so_far_.sums;
         }
         writer_->frame(now_);
-        if (now_.summed) out_.flush();      // what a crash leaves is at most a second short
+        out_.flush();      // nothing that was pressed is missing after a crash
         return;
     }
     if (!now_.summed || !sum) return;

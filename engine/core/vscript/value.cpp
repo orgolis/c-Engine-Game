@@ -1,5 +1,6 @@
 #include "vscript/value.h"
 
+#include <algorithm>
 #include <charconv>
 #include <cstdint>
 #include <cmath>
@@ -93,6 +94,33 @@ std::string join_floats(const float* v, int n) {
 }
 
 const std::string kEmptyString;
+/// Several texts in one: '|' between them, with what would be taken for one escaped.
+void add_part(std::string& all, const std::string& part, bool first) {
+    if (!first) all += '|';
+    if (part.empty()) all += "\\e";
+    for (const char c : part) {
+        if (c == '\\' || c == '|') all += '\\';
+        all += c;
+    }
+}
+std::vector<std::string> read_parts(std::string_view text) {
+    std::vector<std::string> out;
+    if (text.empty()) return out;
+    out.emplace_back();
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c == '\\' && i + 1 < text.size()) {
+            const char n = text[++i];
+            if (n != 'e') out.back() += n;      // "\e" stands for an empty text
+        } else if (c == '|') {
+            out.emplace_back();
+        } else {
+            out.back() += c;
+        }
+    }
+    return out;
+}
+
 std::vector<Value>& empty_items() {
     static std::vector<Value> e;
     e.clear();   // a caller that wrote into the shared vector must not leak into the next
@@ -109,16 +137,40 @@ std::string type_name(Type t) {
     for (const auto& kn : kKindNames)
         if (kn.kind == t.kind) { s = kn.name; break; }
     if (t.sub != 0) s += "#" + std::to_string(t.sub);
-    if (t.array) s += "[]";
+    if (t.is_list()) s += "[]";
+    else if (t.is_set()) s += "{}";
+    else if (t.is_map()) s += t.form == Form::MapInt ? "[int]" : t.form == Form::MapEntity ? "[entity]" : "[string]";
     return s;
+}
+
+Type filled(Type pin, Type node) {
+    if (pin.sub == kAnyKey.sub || pin.sub == kAnyValue.sub) {
+        const Type t = pin.sub == kAnyKey.sub ? node.key() : node.element();
+        return pin.array ? t.as_array() : t;
+    }
+    if (pin.is_map()) return node.is_map() ? node : node.element().as_map(Form::MapString);
+    if (!pin.array) return node;
+    return pin.is_set() ? node.element().as_set() : node.element().as_array();
+}
+
+bool node_type_from(Type pin, Type known, Type& node) {
+    if (pin.sub == kAnyKey.sub || pin.sub == kAnyValue.sub) return false;
+    if (pin.array && (pin.is_map() != known.is_map() || pin.is_set() != known.is_set() || !known.array)) return false;
+    node = pin.array && !pin.is_map() ? known.element() : known;
+    return true;
 }
 
 bool parse_type(std::string_view text, Type& out) {
     Type t;
-    if (text.size() >= 2 && text.substr(text.size() - 2) == "[]") {
-        t.array = true;
-        text.remove_suffix(2);
-    }
+    constexpr struct { const char* ending; Form form; } kForms[] = {
+        {"[]", Form::List}, {"{}", Form::Set}, {"[string]", Form::MapString}, {"[int]", Form::MapInt}, {"[entity]", Form::MapEntity}};
+    for (const auto& f : kForms)
+        if (text.ends_with(f.ending)) {
+            t.array = true;
+            t.form  = f.form;
+            text.remove_suffix(std::string_view(f.ending).size());
+            break;
+        }
     const size_t hash = text.find('#');
     if (hash != std::string_view::npos) {
         int64_t sub = 0;
@@ -171,8 +223,15 @@ Value Value::array(Type element, std::vector<Value> items) {
     return v;
 }
 
+Value Value::collection(Type t) {
+    Value v;
+    v.type = t;
+    v.box  = Ref<Box>(t.is_map() ? new MapBox() : new ArrayBox());
+    return v;
+}
+
 Value Value::default_of(Type t) {
-    if (t.array) return array(t.element());
+    if (t.array) return collection(t);
     switch (t.kind) {
         case Kind::Bool: return boolean(false);
         case Kind::Int: return integer(0);
@@ -234,14 +293,85 @@ const std::vector<Value>& Value::fields() const {
 }
 
 // ---------------------------------------------------------------------------
+// Sets and maps
+// ---------------------------------------------------------------------------
+const std::vector<Value>& Value::keys() const {
+    if (type.is_map() && box) return static_cast<const MapBox*>(box.get())->keys;
+    return empty_items();
+}
+
+int Value::find(const Value& key) const {
+    const auto& in = type.is_map() ? keys() : items();
+    const auto  at = std::lower_bound(in.begin(), in.end(), key, before);
+    return at != in.end() && !before(key, *at) ? static_cast<int>(at - in.begin()) : -1;
+}
+
+bool Value::put(const Value& key, Value value) {
+    if (!box || (!type.is_map() && !type.is_set())) return false;
+    auto&      in = type.is_map() ? static_cast<MapBox*>(box.get())->keys : items();
+    const auto at = std::lower_bound(in.begin(), in.end(), key, before);
+    const auto i  = at - in.begin();
+    const bool there = at != in.end() && !before(key, *at);
+    if (type.is_map()) {
+        if (there) items()[static_cast<size_t>(i)] = std::move(value);
+        else items().insert(items().begin() + i, std::move(value));
+    }
+    if (!there) in.insert(at, clone(key));
+    return !there;
+}
+
+bool Value::take(const Value& key) {
+    const int i = find(key);
+    if (i < 0) return false;
+    if (type.is_map()) {
+        auto& in = static_cast<MapBox*>(box.get())->keys;
+        in.erase(in.begin() + i);
+    }
+    items().erase(items().begin() + i);
+    return true;
+}
+
+void Value::clear_items() {
+    if (!type.array || !box) return;
+    items().clear();
+    if (type.is_map()) static_cast<MapBox*>(box.get())->keys.clear();
+}
+
+bool before(const Value& a, const Value& b) {
+    const auto number = [](double x, double y) { return x < y || (std::isnan(y) && !std::isnan(x)); };
+    const auto lists  = [](const std::vector<Value>& x, const std::vector<Value>& y) {
+        return std::lexicographical_compare(x.begin(), x.end(), y.begin(), y.end(), before);
+    };
+    if (a.type.array) return lists(a.items(), b.items());
+    switch (a.type.kind) {
+        case Kind::Bool:
+        case Kind::Int:
+        case Kind::Enum: return a.u.i < b.u.i;
+        case Kind::Float: return number(a.u.f, b.u.f);
+        case Kind::Entity: return a.u.entity < b.u.entity;
+        case Kind::String:
+        case Kind::Asset: return a.str() < b.str();
+        case Kind::Struct: return lists(a.fields(), b.fields());
+        case Kind::Transform: return literal_text(a) < literal_text(b);
+        default:
+            for (int i = 0; i < component_count(a.type.kind); ++i) {
+                if (number(a.u.v[i], b.u.v[i])) return true;
+                if (number(b.u.v[i], a.u.v[i])) return false;
+            }
+            return false;
+    }
+}
+
+// ---------------------------------------------------------------------------
 // clone / equals / convert
 // ---------------------------------------------------------------------------
 Value clone(const Value& v) {
     if (v.type.array) {
-        std::vector<Value> items;
-        items.reserve(v.items().size());
-        for (const Value& it : v.items()) items.push_back(clone(it));
-        return Value::array(v.type.element(), std::move(items));
+        Value out = Value::collection(v.type);
+        out.items().reserve(v.items().size());
+        for (const Value& it : v.items()) out.items().push_back(clone(it));
+        if (v.type.is_map()) static_cast<MapBox*>(out.box.get())->keys = v.keys();      // (keys are never changed in place)
+        return out;
     }
     if (v.type.kind == Kind::Transform) return Value::transform(v.as_transform());
     if (v.type.kind == Kind::Struct) {
@@ -275,7 +405,7 @@ bool equals(const Value& a, const Value& b) {
         const auto& y = b.items();
         if (x.size() != y.size()) return false;
         for (size_t i = 0; i < x.size(); ++i)
-            if (!equals(x[i], y[i])) return false;
+            if (!equals(x[i], y[i]) || (a.type.is_map() && !equals(a.keys()[i], b.keys()[i]))) return false;
         return true;
     }
     switch (a.type.kind) {
@@ -389,14 +519,13 @@ std::string number_text(double x) {
 
 std::string display_string(const Value& v) {
     if (v.type.array) {
-        std::string s = "[";
-        bool first = true;
-        for (const Value& it : v.items()) {
-            if (!first) s += ", ";
-            first = false;
-            s += display_string(it);
+        std::string s = v.type.is_list() ? "[" : "{";
+        for (size_t i = 0; i < v.items().size(); ++i) {
+            if (i) s += ", ";
+            if (v.type.is_map()) s += display_string(v.keys()[i]) + ": ";
+            s += display_string(v.items()[i]);
         }
-        return s + "]";
+        return s + (v.type.is_list() ? "]" : "}");
     }
     switch (v.type.kind) {
         case Kind::None: return "none";
@@ -430,22 +559,12 @@ std::string display_string(const Value& v) {
     }
 }
 
-std::string literal_text(const Value& v) {
+std::string literal_text(const Value& v, const EntityText* entities) {
     if (v.type.array) {
         std::string s;
-        bool first = true;
-        for (const Value& it : v.items()) {
-            if (!first) s += '|';
-            first = false;
-            const std::string e = literal_text(it);
-            if (e.empty()) {
-                s += "\\e";
-                continue;
-            }
-            for (char c : e) {
-                if (c == '\\' || c == '|') s += '\\';
-                s += c;
-            }
+        for (size_t i = 0; i < v.items().size(); ++i) {
+            if (v.type.is_map()) add_part(s, literal_text(v.keys()[i], entities), i == 0);
+            add_part(s, literal_text(v.items()[i], entities), i == 0 && !v.type.is_map());
         }
         return s;
     }
@@ -461,7 +580,12 @@ std::string literal_text(const Value& v) {
         case Kind::Vec4:
         case Kind::Quat:
         case Kind::Color: return join_floats(v.u.v, component_count(v.type.kind));
-        case Kind::Entity: return std::to_string(v.u.entity);
+        case Kind::Entity: return entities ? entities->write(v.u.entity) : std::to_string(v.u.entity);
+        case Kind::Struct: {
+            std::string s;
+            for (size_t i = 0; i < v.fields().size(); ++i) add_part(s, type_name(v.fields()[i].type) + ":" + literal_text(v.fields()[i], entities), i == 0);
+            return s;
+        }
         case Kind::Transform: {
             const TransformData t = v.as_transform();
             const float q[4] = {t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w};
@@ -471,37 +595,20 @@ std::string literal_text(const Value& v) {
     }
 }
 
-bool parse_literal(Type type, std::string_view text, Value& out) {
+bool parse_literal(Type type, std::string_view text, Value& out, const EntityText* entities) {
     if (type.array) {
-        std::vector<Value> items;
-        if (!text.empty()) {
-            // Split on unescaped '|', undoing the escapes literal_text wrote.
-            std::string cur;
-            bool        explicit_empty = false;
-            auto flush = [&]() -> bool {
-                Value item;
-                if (!parse_literal(type.element(), explicit_empty ? std::string_view() : std::string_view(cur), item))
-                    return false;
-                items.push_back(std::move(item));
-                cur.clear();
-                explicit_empty = false;
-                return true;
-            };
-            for (size_t i = 0; i < text.size(); ++i) {
-                const char c = text[i];
-                if (c == '\\' && i + 1 < text.size()) {
-                    const char n = text[++i];
-                    if (n == 'e') explicit_empty = true;
-                    else cur += n;
-                } else if (c == '|') {
-                    if (!flush()) return false;
-                } else {
-                    cur += c;
-                }
-            }
-            if (!flush()) return false;
+        const std::vector<std::string> parts = read_parts(text);
+        Value                          all   = Value::collection(type);
+        if (type.is_map() && parts.size() % 2) return false;
+        for (size_t i = 0; i < parts.size(); ++i) {
+            Value key, item;
+            if (type.is_map() && !parse_literal(type.key(), parts[i++], key, entities)) return false;
+            if (!parse_literal(type.element(), parts[i], item, entities)) return false;
+            if (type.is_map()) all.put(key, std::move(item));
+            else if (type.is_set()) all.put(item);
+            else all.items().push_back(std::move(item));
         }
-        out = Value::array(type.element(), std::move(items));
+        out = std::move(all);
         return true;
     }
     switch (type.kind) {
@@ -536,8 +643,22 @@ bool parse_literal(Type type, std::string_view text, Value& out) {
         }
         case Kind::Entity: {
             int64_t x = 0;
-            if (!text.empty() && !parse_int(text, x)) return false;
+            if (entities) x = entities->read(text);
+            else if (!text.empty() && !parse_int(text, x)) return false;
             out = Value::entity(static_cast<uint32_t>(x));
+            return true;
+        }
+        case Kind::Struct: {
+            Value v = Value::default_of(type);
+            for (const std::string& part : read_parts(text)) {
+                const size_t colon = part.find(':');
+                Type         t;
+                Value        f;
+                if (colon == std::string::npos || !parse_type(std::string_view(part).substr(0, colon), t) ||
+                    !parse_literal(t, std::string_view(part).substr(colon + 1), f, entities)) return false;
+                v.fields().push_back(std::move(f));
+            }
+            out = std::move(v);
             return true;
         }
         case Kind::Transform: {

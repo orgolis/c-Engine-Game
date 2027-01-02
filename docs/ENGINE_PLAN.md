@@ -215,13 +215,11 @@ graph, a VFX stack, a timeline, an audio mixer, and a choice of what to keep aft
 
 ### Scripting and logic graphs
 
-**There is** Python, C++ and C# with hot reload, and logic graphs with functions, typed
+**There is** Python, C++ and C# with hot reload, and logic graphs with functions, macros, interfaces, typed
 pins and a debugger. See [LOGIC_GRAPH.md](systems/LOGIC_GRAPH.md).
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [LOG-2] | Macros, interfaces, maps and sets, struct defaults | Missing | | M |
-| [LOG-3] | Watch expressions, a call stack, find in graph, collapse to a function | Missing | | M |
 | [LOG-4] | Nodes for online games | Missing | who runs a node: the server, the owner, everyone | M |
 
 ### Effects
@@ -243,7 +241,6 @@ crash reports grouped by cause. See [testing/](testing/).
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| NEW-44 | Jump back in a recording, and crash reports with the last minutes | Missing | a saved state every few seconds of a recording; the format is there: [REPLAY.md](systems/REPLAY.md) | M |
 | [DBG-5] | Measure a running game from another machine | Missing | | M |
 
 ### Platforms
@@ -333,12 +330,6 @@ What the old plans had worked out and the work will need.
 - An upscaler replaces TAA. It does not sit on top of it.
 - The scene is drawn into a part of its pictures, and the part can change every frame
   (`drawn_part.h`). Whatever reads a screen picture has to go by it.
-
-### Recordings (NEW-44)
-
-- Recording and playing back are there: [REPLAY.md](systems/REPLAY.md).
-- A state to jump back to is a saved game plus what a saved game leaves out: bodies in motion,
-  running scripts, the dice. Without all of it, the replay is another game from there on.
 
 ### GPU culling and virtual texturing (REN-12, REN-13, REN-14)
 
@@ -496,8 +487,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [UI-3]: https://github.com/orgolis/c-Engine-Game/issues/109
 [UI-5]: https://github.com/orgolis/c-Engine-Game/issues/108
 [EDI-7]: https://github.com/orgolis/c-Engine-Game/issues/101
-[LOG-2]: https://github.com/orgolis/c-Engine-Game/issues/97
-[LOG-3]: https://github.com/orgolis/c-Engine-Game/issues/96
 [LOG-4]: https://github.com/orgolis/c-Engine-Game/issues/95
 [VFX-1]: https://github.com/orgolis/c-Engine-Game/issues/93
 [VFX-2]: https://github.com/orgolis/c-Engine-Game/issues/92

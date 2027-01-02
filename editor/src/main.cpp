@@ -4326,6 +4326,7 @@ int main(int argc, char** argv) {
             cc.report_dir  = diag_dir;
             cc.show_dialog = frame_limit == 0;       // nobody is there to close it
             cc.on_crash    = [] { return schizo::editor::autosave().crashed() ? schizo::editor::kWorkIsKept : nullptr; };
+            cc.take_along  = [] { return schizo::editor::play_record().dying(); };
             cc.context_provider = [sp = startup_project, ss = startup_scene]() {
                 std::string s;
                 s += std::string("project: ") + (sp.empty() ? "(none / launcher)" : sp) + "\n";
@@ -6948,6 +6949,15 @@ int main(int argc, char** argv) {
                     static_cast<uint32_t>(fbh) != swapchain->get_height()) {
                     recreate_swapchain_resources();
                 }
+                // A recording on its way to another place does not wait for the screen.
+                static std::optional<bool> waited;
+                if (const bool hurry = schizo::editor::play_record().on_the_way(); hurry != waited.has_value()) {
+                    using Swapchain = gws::renderer::gpu::VulkanSwapchain;
+                    if (hurry) waited = Swapchain::vsync();
+                    Swapchain::set_vsync(hurry ? false : *waited);
+                    if (!hurry) waited.reset();
+                    recreate_swapchain_resources();
+                }
             }
 
             // Recycle the per-frame transient allocator (double-buffered, so
@@ -7170,6 +7180,7 @@ int main(int argc, char** argv) {
             else if (!picture_path.empty()) delta_time = 1.0f / 60.0f;   // the same picture on a fast and a slow PC
 
             // A recording of Play: a replay says how long this frame is.
+            schizo::editor::play_record().every_play = render_settings.record_play;
             schizo::editor::play_record().begin_frame(editor_state, delta_time);
             schizo::editor::play_input().read(glfw_window, ignore_real_mouse);
             schizo::editor::play_ui().seconds = delta_time;
@@ -9560,6 +9571,7 @@ int main(int argc, char** argv) {
                     else if (name == "render_scale") render_settings.render_scale = static_cast<float>(std::atof(value.c_str())) / 100.0f;
                     else if (name == "hold_fps") render_settings.hold_fps = std::atoi(value.c_str());   // "Off": 0
                     else if (name == "vsync") render_settings.vsync = on;
+                    else if (name == "record_play") render_settings.record_play = on;
                     if (name != "quality") render_settings.preset = render_settings.detect_preset();
                     render_settings.sanitize();
                     apply_render_settings(render_settings);
@@ -9582,6 +9594,7 @@ int main(int argc, char** argv) {
                 }
                 ps.graphics["hold_fps"] = rs.hold_fps > 0 ? std::to_string(rs.hold_fps) : "Off";
                 ps.graphics["vsync"] = onoff(rs.vsync);
+                ps.graphics["record_play"] = onoff(rs.record_play);
                 ps.graphics["fullscreen"] = onoff(editor_state.game_fullscreen);
             }
 
@@ -10703,6 +10716,10 @@ int main(int argc, char** argv) {
                     if (ImGui::Button("Resume", bs)) editor_state.game_pause_open = false;
                     if (ImGui::Button("Quit game", bs)) glfwSetWindowShouldClose(glfw_window, GLFW_TRUE);
                     ImGui::SetWindowFontScale(1.0f);
+                    if (ImGui::Checkbox("Record the next games for error reports", &render_settings.record_play)) schizo::editor::save_render_settings(render_settings);
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("What you press is written to a file on this computer. If the game crashes, a copy of it\n"
+                                          "lies beside the error report. Nothing is sent by itself. Loading may stutter more.");
                     ImGui::End();
                     ImGui::PopStyleVar(2);
                 } else if (editor_state.play_cursor_released_by_escape) {
@@ -10850,6 +10867,8 @@ int main(int argc, char** argv) {
             }
             { GWS_PROFILE_ZONE("ui_account"); schizo::editor::ShowAccountWindow(editor_state); }
             schizo::editor::play_record().window(editor_state, &editor_state.show_recordings);
+            if (std::exchange(render_settings.record_play, schizo::editor::play_record().every_play) != render_settings.record_play)
+                schizo::editor::save_render_settings(render_settings);
             { GWS_PROFILE_ZONE("ui_extension_windows"); schizo::editor::ShowExtensionWindows(editor_state); }
             if (editor_state.show_extensions) {
                 GWS_PROFILE_ZONE("ui_extensions");
@@ -12084,6 +12103,17 @@ int main(int argc, char** argv) {
                     frame_limit = static_cast<int>(frame_count) + 1;
                 }
                 begun = true;
+                // GWS_TEST_GO_TO=<second>@<frame>,...: to another place of it, as its window does.
+                static const auto places = [] {
+                    std::vector<std::pair<double, unsigned>> all;
+                    std::stringstream in(std::getenv("GWS_TEST_GO_TO") ? std::getenv("GWS_TEST_GO_TO") : "");
+                    double   second = 0.0;
+                    unsigned at = 0;
+                    for (std::string one; std::getline(in, one, ',');)
+                        if (std::sscanf(one.c_str(), "%lf@%u", &second, &at) == 2) all.emplace_back(second, at);
+                    return all;
+                }();
+                for (const auto& [second, at] : places) if (frame_count == at) replay.go_to(editor_state, second);
             }
             if (test_play_at >= 0 && frame_count == test_play_at && editor_state.scene_playback_manager &&
                 !editor_state.scene_playback_manager->IsPlaying()) {
@@ -12470,7 +12500,8 @@ int main(int argc, char** argv) {
             // the scene is not rendered at all: no draw lists, no culling, no
             // GPU passes. Simulation, scripts, audio and the UI all still run.
             // It used to render the whole frame for nobody.
-            const bool render_scene = editor_state.viewport_drawn || game_window_mode;
+            const bool on_the_way = schizo::editor::play_record().on_the_way();
+            const bool render_scene = (editor_state.viewport_drawn || game_window_mode) && !on_the_way;
             { GWS_PROFILE_ZONE("earlier_view");   // before anything asks what is hidden
               const uint32_t last = (current_frame + kMaxFrames - 1) % kMaxFrames;
               // Whether the card has finished the last frame by now is luck. A run that has to repeat
@@ -13013,6 +13044,15 @@ int main(int argc, char** argv) {
             // matrix rows: right/up/-forward in world) when no AudioListener
             // entity is active.
             if (audio.running()) {
+                static std::optional<bool> was_mute;      // not a minute of sounds in two seconds
+                if (on_the_way != was_mute.has_value())
+                    if (const auto* all = audio.mixer().buses().bus(gws::audio::kMasterBus)) {
+                        auto bus = *all;
+                        if (on_the_way) was_mute = bus.mute;
+                        bus.mute = on_the_way || *was_mute;
+                        if (!on_the_way) was_mute.reset();
+                        audio.mixer().set_bus(gws::audio::kMasterBus, bus);
+                    }
                 const glm::mat3 r(cam.view);
                 gws::audio::Listener cam_lis;
                 cam_lis.position    = cam.position;
@@ -13096,6 +13136,18 @@ int main(int argc, char** argv) {
             // F8: skipped entirely when nothing displays the scene (see
             // render_scene). The occlusion pyramid is then not rebuilt, so the
             // next rendered frame must not test against it.
+            if (on_the_way) {
+                // The one thing of a picture that the game itself goes by: what swims, swims on
+                // the waves as the card has worked them out (the same calls as below).
+                float& water_time = schizo::editor::world_clock();
+                water_time += world_dt;
+                if (water_pass && !fx_off(::gws::live::NoWater)) {
+                    FeedWater(editor_state, *water_pass, cam.position);
+                    water_pass->make_room();
+                    water_pass->set_wave_readback(true);
+                    water_pass->update_waves(cmd, water_time);
+                }
+            }
             if (render_scene) {
 
                 // RT scene update — build BLAS for any newly-seen meshes and

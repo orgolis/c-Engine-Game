@@ -1011,6 +1011,12 @@ int main() {
                 dbg->variable_text(ce->GetId(), "count", still);
                 ok = ok && stopped && where.entity == ce->GetId() && pg == 0 && pn == setp && have_var && count_text == "1" &&
                      have_out && out_text == "1" && pure_none && std::fabs(x_stopped) < 1e-4f && still == "1";
+                // The call it is in, and a value worked out from a variable.
+                const auto  calls = dbg->calls();
+                std::string watched, wrong;
+                ok = ok && calls.size() == 1 && calls[0].entity == ce->GetId() && calls[0].path == dbg_file && calls[0].graph == 0 && calls[0].node == setp &&
+                     dbg->watch_text(ce->GetId(), 0, "count * 2 + 1", watched) && watched == "3" &&
+                     !dbg->watch_text(ce->GetId(), 0, "nobody", wrong) && !wrong.empty();
                 dbg->resume(editor::LogicStep::Continue);
                 const float x_after = ce->GetTransform()->GetWorldPosition().x;
                 editor::LogicDebugTarget after;

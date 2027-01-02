@@ -66,6 +66,16 @@ void BeginPlayMode(EditorState& st, const std::shared_ptr<schizo::scene::Scene>&
     st.build_mode.reset(nullptr);
     st.driving.reset();
     st.play_map.reset();
+    // Nobody remembers the Play before this one (Stop and Play can be in the same frame).
+    st.npc_agents.clear();
+    st.melee_play.reset();
+    st.locomotion.clear();
+    st.player_weapon = {};
+    st.shot_effects.clear();
+    st.play_effects.clear();
+    st.hud_hits.clear();
+    st.blasts.clear();
+    schizo::editor::play_wind().reset();
     schizo::editor::play_ui().reset();
     st.scene_playback_manager->SetGamePaused(false);
     st.scene_playback_manager->SetUiHasInput(false);

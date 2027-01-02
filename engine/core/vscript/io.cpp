@@ -53,6 +53,8 @@ std::string to_text(const Script& s) {
     line(o, {"name", esc(s.name)});
     if (!s.parent.empty()) line(o, {"parent", esc(s.parent)});
     for (const std::string& lib : s.imports) line(o, {"import", esc(lib)});
+    for (const std::string& i : s.interfaces) line(o, {"implements", esc(i)});
+    if (s.is_interface) line(o, {"interface"});
     // Types first: everything after may be of one of them.
     for (const EnumDef& e : s.enums) {
         line(o, {"enum", esc(e.name)});
@@ -70,7 +72,7 @@ std::string to_text(const Script& s) {
         for (const Param& p : d.params) line(o, {"dparam", esc(p.name), type_name(p.type), esc(literal_text(p.def))});
     }
     for (const Graph& g : s.graphs) {
-        line(o, {"graph", g.kind == GraphKind::Function ? "function" : "event", esc(g.name), g.pure ? "1" : "0",
+        line(o, {"graph", g.kind == GraphKind::Function ? "function" : g.kind == GraphKind::Macro ? "macro" : "event", esc(g.name), g.pure ? "1" : "0",
                  std::to_string(g.next_id)});
         for (const Param& p : g.inputs) line(o, {"input", esc(p.name), type_name(p.type), esc(literal_text(p.def))});
         for (const Param& p : g.outputs) line(o, {"output", esc(p.name), type_name(p.type), esc(literal_text(p.def))});
@@ -78,6 +80,7 @@ std::string to_text(const Script& s) {
         for (const Node& n : g.nodes) {
             line(o, {"node", std::to_string(n.id), esc(n.def), num(n.x), num(n.y), esc(n.name), type_name(n.targ),
                      std::to_string(n.extra), esc(n.comment)});
+            if (!n.iface.empty()) line(o, {"from", std::to_string(n.id), esc(n.iface)});
             for (const std::string& c : n.cases) line(o, {"case", std::to_string(n.id), esc(c)});
             for (const Param& p : n.params)
                 line(o, {"param", std::to_string(n.id), esc(p.name), type_name(p.type), esc(literal_text(p.def))});
@@ -139,6 +142,8 @@ bool from_text(std::string_view text, Script& out, std::string* error) {
         if (k == "name") out.name = field(1);
         else if (k == "parent") out.parent = field(1);
         else if (k == "import") out.imports.push_back(field(1));
+        else if (k == "implements") out.interfaces.push_back(field(1));
+        else if (k == "interface") out.is_interface = true;
         else if (k == "var") {
             Variable v;
             v.name = field(1);
@@ -174,7 +179,7 @@ bool from_text(std::string_view text, Script& out, std::string* error) {
         } else if (k == "graph") {
             out.graphs.emplace_back();
             g = &out.graphs.back();
-            g->kind = field(1) == "function" ? GraphKind::Function : GraphKind::Event;
+            g->kind = field(1) == "function" ? GraphKind::Function : field(1) == "macro" ? GraphKind::Macro : GraphKind::Event;
             g->name = field(2);
             g->pure = field(3) == "1";
             g->next_id = std::max(1, std::atoi(field(4).c_str()));
@@ -210,6 +215,8 @@ bool from_text(std::string_view text, Script& out, std::string* error) {
             if (n.id <= 0) return fail("a node needs a positive id");
             g->nodes.push_back(std::move(n));
             g->next_id = std::max(g->next_id, g->nodes.back().id + 1);
+        } else if (k == "from") {
+            if (Node* n = node_at(1)) n->iface = field(2);
         } else if (k == "case") {
             if (Node* n = node_at(1)) n->cases.push_back(field(2));
         } else if (k == "param" || k == "result") {

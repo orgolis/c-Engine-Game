@@ -11,12 +11,15 @@
 //   VSCRIPT 2
 //   name    <script name>
 //   var     <name> <type> <exposed 0|1> <default> <category> <tooltip>
-//   graph   <event|function> <name> <pure 0|1> <next id>
+//   implements <interface script file>
+//   interface                               (this script is one)
+//   graph   <event|function|macro> <name> <pure 0|1> <next id>
 //   input   <name> <type> <default>          (function signature)
 //   output  <name> <type> <default>
 //   local   <name> <type> <default>
 //   node    <id> <def> <x> <y> <name> <targ> <extra> <comment>
 //   case    <node id> <label>
+//   from    <node id> <interface script file>
 //   param   <node id> <name> <type> <default>
 //   pin     <node id> <pin> <type> <literal>
 //   link    <from id> <from pin> <to id> <to pin>

@@ -5,6 +5,7 @@
 // Flow control, variables, functions, events, maths, vectors, strings, arrays.
 // A host registers its own nodes (entities, physics, gameplay) on top.
 
+#include "vscript/interface.h"
 #include "vscript/program.h"
 #include "vscript/vm.h"
 
@@ -48,6 +49,16 @@ void flow(Registry& r) {
     r.add(builtin("flow.for_each_break", C, "For Each with Break", Builtin::ForEachBreak))
         .in("In", kExec).in("Array", Type(Kind::Any, true)).in("Break", kExec)
         .out("Loop Body", kExec).out("Element", kAny).out("Index", kInt).out("Completed", kExec);
+    r.add(builtin("flow.for_each_map", C, "For Each (Map)", Builtin::ForEach))
+        .in("In", kExec).in("Map", kAnyMap)
+        .out("Loop Body", kExec).out("Key", kAnyKey).out("Value", kAnyValue).out("Index", kInt).out("Completed", kExec)
+        .tip("Runs Loop Body once for each entry of the map, in the order of its keys.")
+        .default_any = kFloat.as_map(Form::MapString);
+    r.add(builtin("flow.for_each_set", C, "For Each (Set)", Builtin::ForEach))
+        .in("In", kExec).in("Set", kAnySet)
+        .out("Loop Body", kExec).out("Element", kAny).out("Index", kInt).out("Completed", kExec)
+        .tip("Runs Loop Body once for each thing in the set, in order.")
+        .default_any = kString;
     r.add(builtin("flow.while", C, "While Loop", Builtin::While))
         .in("In", kExec).in("Condition", kBool).out("Loop Body", kExec).out("Completed", kExec)
         .tip("Runs Loop Body for as long as the condition holds.");
@@ -117,6 +128,7 @@ void flow(Registry& r) {
     r.add(builtin("fn.entry", "Functions", "Function Entry", Builtin::FnEntry));
     r.add(builtin("fn.return", "Functions", "Return", Builtin::FnReturn));
     r.add(builtin("fn.call", "Functions", "Call Function", Builtin::FnCall));
+    r.add(builtin("macro.use", "Macros", "Macro", Builtin::MacroUse));
     r.add(builtin("event.custom", "Events", "Custom Event", Builtin::CustomEvent)).out("Then", kExec);
     r.add(builtin("event.call", "Events", "Call Event", Builtin::CallEvent)).in("In", kExec).out("Then", kExec);
     r.add(builtin("event.send", "Events", "Send Event to Entity", Builtin::SendEvent))
@@ -466,13 +478,121 @@ void arrays(Registry& r) {
     (void)A;
 }
 
+/// A node about one set or map: its first data pin is that one.
+NodeDef collection_node(const char* id, const char* title, const char* what, bool pure) {
+    const bool map = std::string(what) == "Map";
+    NodeDef    d;
+    d.id = id;
+    d.category = what;
+    d.title = title;
+    d.pure = pure;
+    d.default_any = map ? kFloat.as_map(Form::MapString) : kString;
+    if (!pure) d.in("In", kExec);
+    d.in(what, map ? kAnyMap : kAnySet);
+    return d;
+}
+
+void maps(Registry& r) {
+    r.add(collection_node("map.get", "Get (Map)", "Map", true)).in("Key", kAnyKey).out("Value", kAnyValue).out("Found", kBool)
+        .tip("What stands under a key. Without one: Found is false and Value the type's default.").keys("find lookup dictionary").fn =
+        [](Context&, Value* a, Value* o) {
+            const int i = a[0].find(a[1]);
+            o[0] = i < 0 ? Value::default_of(a[0].type.element()) : a[0].items()[static_cast<size_t>(i)];
+            o[1] = Value::boolean(i >= 0);
+        };
+    r.add(collection_node("map.has", "Has Key", "Map", true)).in("Key", kAnyKey).out("Result", kBool).keys("contains").fn =
+        [](Context&, Value* a, Value* o) { o[0] = Value::boolean(a[0].find(a[1]) >= 0); };
+    r.add(collection_node("map.count", "Count (Map)", "Map", true)).out("Count", kInt).keys("length size").fn =
+        [](Context&, Value* a, Value* o) { o[0] = Value::integer(static_cast<int64_t>(a[0].items().size())); };
+    r.add(collection_node("map.keys", "Keys", "Map", true)).out("Keys", kAnyKeys).tip("All keys as an array, in order.").fn =
+        [](Context&, Value* a, Value* o) { o[0] = Value::array(a[0].type.key(), a[0].keys()); };
+    r.add(collection_node("map.values", "Values", "Map", true)).out("Values", kAnyValues).tip("All values as an array, in the order of their keys.").fn =
+        [](Context&, Value* a, Value* o) { o[0] = Value::array(a[0].type.element(), a[0].items()); };
+    r.add(collection_node("map.set", "Set (Map)", "Map", false)).in("Key", kAnyKey).in("Value", kAnyValue).out("Then", kExec).out("New", kBool)
+        .tip("Puts a value under a key, in place of what stood there. New: there was nothing.").keys("add insert put dictionary").fn =
+        [](Context&, Value* a, Value* o) { o[0] = Value::boolean(a[0].put(a[1], clone(a[2]))); };
+    r.add(collection_node("map.remove", "Remove Key", "Map", false)).in("Key", kAnyKey).out("Then", kExec).out("Removed", kBool).fn =
+        [](Context&, Value* a, Value* o) { o[0] = Value::boolean(a[0].take(a[1])); };
+    r.add(collection_node("map.clear", "Clear (Map)", "Map", false)).out("Then", kExec).fn =
+        [](Context&, Value* a, Value*) { a[0].clear_items(); };
+}
+
+void sets(Registry& r) {
+    r.add(collection_node("set.has", "Has (Set)", "Set", true)).in("Item", kAny).out("Result", kBool).keys("contains").fn =
+        [](Context&, Value* a, Value* o) { o[0] = Value::boolean(a[0].find(a[1]) >= 0); };
+    r.add(collection_node("set.count", "Count (Set)", "Set", true)).out("Count", kInt).keys("length size").fn =
+        [](Context&, Value* a, Value* o) { o[0] = Value::integer(static_cast<int64_t>(a[0].items().size())); };
+    r.add(collection_node("set.items", "Set to Array", "Set", true)).out("Array", Type(Kind::Any, true)).tip("Everything in the set as an array, in order.").fn =
+        [](Context&, Value* a, Value* o) { o[0] = Value::array(a[0].type.element(), a[0].items()); };
+    {
+        NodeDef d;
+        d.id = "set.make"; d.category = "Set"; d.title = "Array to Set"; d.pure = true; d.default_any = kString;
+        d.in("Array", Type(Kind::Any, true)).out("Set", kAnySet).tip("What is in the array, each once.");
+        d.fn = [](Context&, Value* a, Value* o) {
+            Value s = Value::collection(a[0].type.element().as_set());
+            for (const Value& v : a[0].items()) s.put(v);
+            o[0] = std::move(s);
+        };
+        r.add(std::move(d));
+    }
+    const auto two = [&](const char* id, const char* title, const char* tip, bool (*keep)(bool in_a, bool in_b)) {
+        NodeDef d;
+        d.id = id; d.category = "Set"; d.title = title; d.pure = true; d.default_any = kString;
+        d.in("A", kAnySet).in("B", kAnySet).out("Set", kAnySet).tip(tip);
+        d.fn = [keep](Context&, Value* a, Value* o) {
+            Value s = Value::collection(a[0].type);
+            for (const Value& v : a[0].items()) if (keep(true, a[1].find(v) >= 0)) s.put(v);
+            for (const Value& v : a[1].items()) if (keep(a[0].find(v) >= 0, true)) s.put(v);
+            o[0] = std::move(s);
+        };
+        r.add(std::move(d));
+    };
+    two("set.either", "In Either Set", "What is in A, in B, or in both.", [](bool a, bool b) { return a || b; });
+    two("set.both", "In Both Sets", "What is in A and in B.", [](bool a, bool b) { return a && b; });
+    two("set.only", "Only in the First Set", "What is in A and not in B.", [](bool a, bool b) { return a && !b; });
+    r.add(collection_node("set.add", "Add (Set)", "Set", false)).in("Item", kAny).out("Then", kExec).out("New", kBool)
+        .tip("Puts something into the set. New: it was not in there yet.").keys("insert").fn =
+        [](Context&, Value* a, Value* o) { o[0] = Value::boolean(a[0].put(a[1])); };
+    r.add(collection_node("set.remove", "Remove (Set)", "Set", false)).in("Item", kAny).out("Then", kExec).out("Removed", kBool).fn =
+        [](Context&, Value* a, Value* o) { o[0] = Value::boolean(a[0].take(a[1])); };
+    r.add(collection_node("set.clear", "Clear (Set)", "Set", false)).out("Then", kExec).fn =
+        [](Context&, Value* a, Value*) { a[0].clear_items(); };
+}
+
+}  // namespace
+
+namespace {
+
+bool promises(const Instance* i, const std::string& name) {
+    return i && i->program && std::find(i->program->interfaces.begin(), i->program->interfaces.end(), name) != i->program->interfaces.end();
+}
+
+void interfaces(Registry& r) {
+    const char* C = "Interfaces";
+    r.pure("interface.implements", C, "Implements Interface", [](Context& ctx, EntityId of, std::string name) {
+        return ctx.host && promises(ctx.instance && of.id == ctx.instance->self ? ctx.instance : ctx.host->find_instance(of.id), interface_name(name));
+    }, {"Entity", "Interface", "Result"})
+        .tip("Whether the script on an object promises to have the functions and events of an interface. Interface is the interface script's name: door.")
+        .keys("can has is does support");
+    r.pure("interface.objects", C, "Objects with Interface", [](Context& ctx, std::string name) {
+        std::vector<EntityId>  out;
+        std::vector<Instance*> all;
+        if (ctx.host) ctx.host->all_instances(all);
+        for (const Instance* i : all) if (promises(i, interface_name(name))) out.push_back(EntityId{i->self});
+        return out;
+    }, {"Interface", "Objects"}).tip("Every object whose script promises the interface.").keys("find all get");
+}
+
 }  // namespace
 
 void register_standard_library(Registry& reg) {
+    interfaces(reg);
     flow(reg);
     math(reg);
     strings(reg);
     arrays(reg);
+    maps(reg);
+    sets(reg);
 }
 
 }  // namespace schizo::vs

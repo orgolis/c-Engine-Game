@@ -13,7 +13,13 @@ open.
   than 1 GB of them.
 - **Play back** plays one again. The mouse stays yours meanwhile; F5 stops it. At its end the
   window says whether it was the same game.
+- While one plays, the line shows where it is. **Click the line** to go to another place;
+  **The last 20 s** is where a bug usually is. On the way nothing is drawn and nothing is heard.
+- **Play on from here** ends the recording there and gives you the game, as it stands.
 - **Delete** removes one.
+
+Going back starts the recording once more and hurries to the place. So it takes longer the later
+the place is, and it is the very same game there, scripts and all.
 
 The files (`.play`) lie in the player's folder for the project, `games/<project>/recordings`. A
 minute takes about 100 KB, next to the scene, which is in each file as it stood.
@@ -27,6 +33,18 @@ editor --project p/project.schizo --scene scenes/a.scene --replay run.play
 
 `--replay` ends by itself: 0 when it was the same game, 5 when it was another one, 6 when it
 could not be played to its end. That makes an old recording a test for a new version.
+
+## After a crash
+
+If a Play was being recorded, a copy of the recording lies beside the crash report, under the
+same name: `crash_report_….txt` and `crash_report_….play`, in
+`%LOCALAPPDATA%\GameWorldshaper\diagnostics\`. It goes up to the frame the game crashed in. Put
+it into the project's `recordings` folder, play it back, and the crash comes again.
+
+An exported game records nothing until its player wants it: in the pause menu of the engine
+(**Record the next games for error reports**), or in a menu of your own with the setting
+`record_play` ([GAME_UI.md](GAME_UI.md)). Nothing is sent by itself. The player sends both
+files, and you need the project as it was in that version.
 
 ## What is in a recording
 
@@ -69,6 +87,18 @@ stutters more than usual. Every other Play is as before.
 - Time is the frame's `dt`. Nothing in the game may ask the clock.
 - Work on other threads goes through a `TaskRunner`, whose `poll()` then waits and keeps the order.
 - Lists the game goes through have an order of their own, not one of addresses or hashes.
+- Nothing may be left from the Play before. Whatever lasts longer than one is emptied in
+  `BeginPlayMode` ([play_mode.cpp](../../editor/src/play_mode.cpp)). A recording begins with a fresh gameplay world
+  (`number_anew`), and its objects have the numbers they had: enemies choose their ways by them.
+
+When a replay is another game and should not be, `GWS_TEST_SUM_PARTS=<file>` writes down what was compared each
+second, object by object and component by component. Do that in two runs and compare the files.
+
+Why no saved states to jump to: a saved game leaves out bodies in motion, what a script holds in
+its variables, sounds, timers of the engine. A state with one of these missing goes on as another
+game. Going there by playing cannot miss anything. Only the card's waves have to be worked out on
+the way, because what swims goes by them (`on_the_way()` in `main.cpp`). `GWS_TEST_GO_TO=590@60`
+goes to a second in a given frame of a `--replay`.
 
 `GWS_TEST_INPUT=W@20-200,Space@60-63,look:4:-1@30-90` presses keys in these frames of a Play, in
 an automated run. [play_record.h](../../editor/include/play_record.h) begins and ends both,

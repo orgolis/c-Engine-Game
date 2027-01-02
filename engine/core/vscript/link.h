@@ -9,7 +9,9 @@
 // the parent to a function the child replaced runs the child's.
 //
 // A script can also IMPORT libraries: scripts whose functions it may call as
-// if they were its own. Only functions come along, not variables or events.
+// if they were its own. Only functions and macros come along, not variables
+// or events. An INTERFACE the script promises (interface.h) is joined in the
+// same way, so that it answers for what the script does not have.
 //
 // The compiler knows nothing of this. link() hands it one flat script, with
 // the script's own graphs first and in file order, so a graph index in the
@@ -20,11 +22,13 @@
 // Types are told apart by their position in a script's list. The script's own
 // come first and keep their numbers; a parent's or a library's are added
 // after them, and everything that came from that file is renumbered to match.
+// One that is the same in both (its name, its choices or members) stays one.
 // ============================================================================
 
 #include "graph.h"
 #include "registry.h"
 
+#include <cstddef>
 #include <functional>
 #include <string>
 #include <vector>
@@ -57,6 +61,13 @@ std::string event_key(const Registry& reg, const Node& node);
 /// Call `fn` on every Type a script mentions: variables, members, parameters,
 /// node types, and the literals on pins, into arrays and structs.
 void for_each_type(Script& s, const std::function<void(Type&)>& fn);
+
+/// The same for one parameter.
+void retype_param(Param& p, const std::function<void(Type&)>& fn);
+
+/// Take member number `at` of a struct out of every value of that struct the script has written
+/// down. For when it was taken out of the struct's definition.
+void drop_member(Script& s, Type of, std::size_t at);
 
 /// Link `root` with its parent chain and its libraries. With neither it is a
 /// copy. False, with `error`, when a file cannot be read or the files name

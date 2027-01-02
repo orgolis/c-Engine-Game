@@ -60,6 +60,8 @@ struct Host {
         (void)entity;
         return nullptr;
     }
+    /// Every instance there is, always in the same order.
+    virtual void all_instances(std::vector<Instance*>& out) { (void)out; }
     /// A script did something wrong at run time (bad index, runaway loop).
     /// `graph` and `node` say where; the script keeps running where it can.
     virtual void script_error(const Instance&, int graph, int node, std::string_view text) {
@@ -125,6 +127,16 @@ public:
     /// Where execution is paused: valid while state() == Paused.
     Instance* paused_instance() const { return paused_ ? frames_.back().inst : nullptr; }
     Where     paused_at() const;
+    /// The calls that led to where it is paused, the innermost first.
+    struct Call {
+        const Instance* inst = nullptr;
+        int             fn = 0;       // Program::fns; 0: an event
+        Where           at;           // the node that runs, or that made the next call
+        int             depth = 0;    // for call_register(). A macro has the depth of what uses it.
+    };
+    std::vector<Call> calls() const;
+    /// A register of the call `depth` steps out from the paused one (0: that one).
+    const Value* call_register(int depth, int reg) const;
     /// A register of the paused frame, to show pin values.
     const Value* paused_register(int reg) const;
     enum class Step : uint8_t { Continue, Into, Over, Out };
@@ -137,7 +149,8 @@ public:
     void abort();
     /// A register of an instance, to show what is on a pin (Program::outputs
     /// says which). The event unit's registers (fn 0) are always there; a
-    /// function's only while that function is the paused frame.
+    /// function's only while that function is paused, or waits for one it called
+    /// (then of its innermost call).
     const Value* frame_register(const Instance& inst, int fn, int reg) const;
 
     /// Tracing: remember when each node of each instance last ran, on the
@@ -180,7 +193,8 @@ private:
     void run_timelines(double dt);
 
     void push_event_frame(Instance& inst, int pc, bool top);
-    static void store_event_args(Instance& inst, const EventInfo& ev, const Value* args, int nargs);
+    /// `from`: the script the arguments are from, when it is another one.
+    static void store_event_args(Instance& inst, const EventInfo& ev, const Value* args, int nargs, const Program* from = nullptr);
     bool push_function_frame(Instance& inst, int fn, const Value* args, int nargs, Value* ret_to, bool top);
     void pop_frame();
     void run();

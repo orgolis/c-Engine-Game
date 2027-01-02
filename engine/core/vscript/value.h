@@ -20,6 +20,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -50,21 +51,33 @@ enum class Kind : uint8_t {
     Any,        // wildcard, in node definitions only: resolved per node instance
 };
 
+/// What kind of collection a Type with `array` set is. A map's keys are text, whole numbers or
+/// objects; the rest of the Type says what it keeps under them.
+enum class Form : uint8_t { List = 0, Set, MapString, MapInt, MapEntity };
+
 struct Type {
     Kind     kind  = Kind::None;
-    bool     array = false;
+    bool     array = false;            // a collection: several of `kind`, boxed
     uint16_t sub   = 0;   // enum / struct / asset-kind id, 0 when not applicable
+    Form     form  = Form::List;       // ... which one
 
     constexpr Type() = default;
-    constexpr Type(Kind k, bool is_array = false, uint16_t s = 0) : kind(k), array(is_array), sub(s) {}
+    constexpr Type(Kind k, bool is_array = false, uint16_t s = 0, Form f = Form::List) : kind(k), array(is_array), sub(s), form(f) {}
 
     friend constexpr bool operator==(Type a, Type b) {
-        return a.kind == b.kind && a.array == b.array && a.sub == b.sub;
+        return a.kind == b.kind && a.array == b.array && a.sub == b.sub && a.form == b.form;
     }
     friend constexpr bool operator!=(Type a, Type b) { return !(a == b); }
 
     constexpr Type element() const { return Type(kind, false, sub); }
     constexpr Type as_array() const { return Type(kind, true, sub); }
+    constexpr Type as_set() const { return Type(kind, true, sub, Form::Set); }
+    constexpr Type as_map(Form by) const { return Type(kind, true, sub, by); }
+    constexpr bool is_list() const { return array && form == Form::List; }
+    constexpr bool is_set() const { return array && form == Form::Set; }
+    constexpr bool is_map() const { return array && form >= Form::MapString; }
+    /// What a map is asked with.
+    constexpr Type key() const { return Type(form == Form::MapInt ? Kind::Int : form == Form::MapEntity ? Kind::Entity : Kind::String); }
     constexpr bool is_exec() const { return kind == Kind::Exec; }
     constexpr bool is_none() const { return kind == Kind::None; }
     constexpr bool is_any() const { return kind == Kind::Any; }
@@ -83,8 +96,18 @@ inline constexpr Type kColor{Kind::Color};
 inline constexpr Type kTransform{Kind::Transform};
 inline constexpr Type kEntity{Kind::Entity};
 inline constexpr Type kAny{Kind::Any};
+// Wildcard pins of nodes about sets and maps. A map node's type is the whole map.
+inline constexpr Type kAnySet{Kind::Any, true, 0, Form::Set};
+inline constexpr Type kAnyMap{Kind::Any, true, 0, Form::MapString};
+inline constexpr Type kAnyKey{Kind::Any, false, 1}, kAnyValue{Kind::Any, false, 2};
+inline constexpr Type kAnyKeys{Kind::Any, true, 1}, kAnyValues{Kind::Any, true, 2};
+/// What a wildcard pin is on a node whose type is `node`.
+Type filled(Type pin, Type node);
+/// The node's type, worked out from one of its wildcard pins being wired to `known`. False when
+/// that does not settle it: a map's key alone, or a list where the pin takes a set.
+bool node_type_from(Type pin, Type known, Type& node);
 
-/// "float", "vec3[]", "entity" ... the spelling used in files and messages.
+/// "float", "vec3[]", "string{}" (a set), "float[string]" (a map by text) ... the spelling used in files and messages.
 std::string type_name(Type t);
 /// Inverse of type_name. Returns false and leaves `out` alone on an unknown name.
 bool parse_type(std::string_view text, Type& out);
@@ -128,8 +151,11 @@ struct StringBox final : Box {
     std::string s;
     explicit StringBox(std::string v) : s(std::move(v)) {}
 };
-struct ArrayBox final : Box {
-    std::vector<Value> items;
+struct ArrayBox : Box {
+    std::vector<Value> items;       // a set's are in order, each once
+};
+struct MapBox final : ArrayBox {
+    std::vector<Value> keys;        // in order; items[i] is what stands under keys[i]
 };
 struct TransformBox final : Box {
     TransformData t;
@@ -178,6 +204,8 @@ public:
     }
     /// An array of `element` holding `items` (each item must already be of that type).
     static Value array(Type element, std::vector<Value> items = {});
+    /// An empty list, set or map of that type.
+    static Value collection(Type t);
     /// The value a pin or variable of type `t` holds before anything is written
     /// to it: false, 0, "", zero vectors, the identity rotation and transform,
     /// no entity, an empty array.
@@ -201,6 +229,19 @@ public:
     std::vector<Value>&       items();
     const std::vector<Value>& items() const;
     bool is_array() const { return type.array; }
+
+    // ---- sets and maps. Both are kept in order (before()), so that going through one always
+    // goes the same way, and finding takes a few steps however many there are.
+    /// A map's keys; items() are the values beside them. Not to be added to by hand: put().
+    const std::vector<Value>& keys() const;
+    /// Where a set has it, or a map has the key; -1 when it does not.
+    int  find(const Value& key) const;
+    /// Set the value under a key of a map, or put something into a set (`value` is not used).
+    /// False when it was there already (a map then has the new value).
+    bool put(const Value& key, Value value = Value());
+    /// Take a key out of a map, or something out of a set. False when it was not there.
+    bool take(const Value& key);
+    void clear_items();
     /// The fields of a struct value, in the order its definition lists them.
     /// A fresh struct has none yet: a field that is not there reads as its
     /// type's default. On a non-struct this is a shared empty vector.
@@ -218,6 +259,9 @@ Value clone(const Value& v);
 /// Float compare numerically.
 bool equals(const Value& a, const Value& b);
 
+/// An order among values of one type, for keeping sets and maps sorted.
+bool before(const Value& a, const Value& b);
+
 /// Convert `v` to `target`. Supported: identity; Bool/Int/Float among each
 /// other; Enum to Int; anything to String (display text). Returns false when
 /// there is no such conversion, and `out` is then default_of(target).
@@ -231,8 +275,14 @@ std::string display_string(const Value& v);
 
 /// File form of a value, and its inverse. For a String the literal is the text
 /// itself; escaping for the file format is the caller's business.
-std::string literal_text(const Value& v);
-bool        parse_literal(Type type, std::string_view text, Value& out);
+/// A struct's has the type of each member in it. `entities` writes and reads objects another way
+/// than by their number in the running scene (a saved game uses their permanent ids).
+struct EntityText {
+    std::function<std::string(uint32_t)>      write;
+    std::function<uint32_t(std::string_view)> read;
+};
+std::string literal_text(const Value& v, const EntityText* entities = nullptr);
+bool        parse_literal(Type type, std::string_view text, Value& out, const EntityText* entities = nullptr);
 
 /// Shortest text that reads back as exactly this number; always has a '.',
 /// an exponent, or is inf/nan, so it cannot be mistaken for an integer.

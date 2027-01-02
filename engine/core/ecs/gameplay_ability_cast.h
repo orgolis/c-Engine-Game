@@ -466,7 +466,8 @@ inline glm::vec3 spread_aim(const glm::vec3& dir, float deg, uint64_t& state) {
     const glm::vec3 up = glm::cross(side, dir);
     return glm::normalize(dir + (side * std::cos(a) + up * std::sin(a)) * std::tan(r));
 }
-inline uint64_t& ability_spread_state() { static uint64_t s = 0x2545F4914F6CDD1DULL; return s; }
+inline constexpr uint64_t kAbilitySpreadStart = 0x2545F4914F6CDD1DULL;
+inline uint64_t& ability_spread_state() { static uint64_t s = kAbilitySpreadStart; return s; }
 
 inline AbilityFired fire(World& w, Entity caster, const AbilityDef& d, int slot, const AbilityCastInput& in,
                          const WorldRayFn* world, GameplayEventBus* bus) {

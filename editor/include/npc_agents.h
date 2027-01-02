@@ -776,7 +776,7 @@ public:
         auto it = agents_.find(id);
         return it == agents_.end() ? none : it->second->mind.at();
     }
-    void   clear() { agents_.clear(); noises_.clear(); sources_.clear(); melee_in_.clear(); chasing_ = active_ = attacked_ = alerted_ = 0; }
+    void   clear() { agents_ = decltype(agents_)(); noises_.clear(); sources_.clear(); melee_in_ = decltype(melee_in_)(); chasing_ = active_ = attacked_ = alerted_ = 0; }
 
     /// Re-express every agent's cached world-space state after a floating-origin
     /// rebase.

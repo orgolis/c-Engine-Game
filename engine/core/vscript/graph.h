@@ -11,6 +11,9 @@
 //     with every pin value intact.
 //   - functions: a signature, local variables, one entry and any number of
 //     return nodes. They get a fresh frame per call and may recurse.
+//   - macros: nodes that are put in the place of every node that uses them
+//     (macro.h). Several flow pins can go in and out, and what is inside may
+//     wait.
 //
 // A Node names its definition by a stable string id ("flow.branch",
 // "math.add", "var.get"). Links name pins by NAME, not index, so a definition
@@ -77,6 +80,7 @@ struct Node {
     std::vector<Param>       results;                      // Call Function of Entity: what it gives back
     std::vector<std::pair<std::string, Value>> defaults;   // literals on unlinked input pins
     std::string comment;
+    std::string iface;        // Call Function of Entity, Send Event: the interface its pins are taken from (interface.h)
 
     const Value* find_default(const std::string& pin) const {
         for (const auto& d : defaults)
@@ -109,7 +113,7 @@ struct Link {
     std::string to_pin;
 };
 
-enum class GraphKind : uint8_t { Event = 0, Function = 1 };
+enum class GraphKind : uint8_t { Event = 0, Function = 1, Macro = 2 };
 
 struct Graph {
     std::string       name;
@@ -119,7 +123,7 @@ struct Graph {
     std::vector<CommentBox> boxes;
     int               next_id = 1;
 
-    // Functions only.
+    // Functions and macros. A macro's inputs and outputs can be flow pins (kExec) as well.
     std::vector<Param>    inputs;
     std::vector<Param>    outputs;
     std::vector<Variable> locals;
@@ -185,6 +189,8 @@ struct Script {
     std::string           name;
     std::string           parent;      // the script file this one extends (link.h); empty: none
     std::vector<std::string> imports;  // library script files whose functions this one may call
+    std::vector<std::string> interfaces;    // scripts whose functions and events this one promises to have (interface.h)
+    bool                  is_interface = false;   // made for others to promise: its functions are offered in every script
     std::vector<EnumDef>  enums;
     std::vector<StructDef> structs;
     std::vector<Variable> variables;
@@ -225,11 +231,13 @@ struct Script {
             if (g.name == n) return &g;
         return nullptr;
     }
-    const Graph* find_function(const std::string& n) const {
+    const Graph* find_of(GraphKind kind, const std::string& n) const {
         for (const auto& g : graphs)
-            if (g.kind == GraphKind::Function && g.name == n) return &g;
+            if (g.kind == kind && g.name == n) return &g;
         return nullptr;
     }
+    const Graph* find_function(const std::string& n) const { return find_of(GraphKind::Function, n); }
+    const Graph* find_macro(const std::string& n) const { return find_of(GraphKind::Macro, n); }
     Variable* find_variable(const std::string& n) {
         for (auto& v : variables)
             if (v.name == n) return &v;

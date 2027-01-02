@@ -18,8 +18,10 @@
 #include "logic_debug.h"
 #include "logic_nodes.h"
 
+#include "vscript/watch.h"
 #include "vscript/io.h"
 #include "vscript/link.h"
+#include "vscript/macro.h"
 #include "vscript/program.h"
 #include "vscript/vm.h"
 
@@ -712,7 +714,7 @@ void register_engine_logic_nodes(schizo::vs::Registry& r, LogicApiSlot* s) {
         return API && API->set_setting && API->set_setting(API->ctx, name.c_str(), value.c_str());
     }, {"Name", "Value", "Done"}).tip("A game setting by name: quality (Low/Medium/High), ambient_occlusion, reflections, clouds, "
                                      "volumetric (On/Off), shadow_quality (Low..Ultra), render_scale (50%..100%), hold_fps (Off, 30..144), "
-                                     "vsync (on restart), fov (Camera or degrees), mouse_sensitivity, invert_y (On/Off), language (a file in texts/).");
+                                     "vsync (on restart), fov (Camera or degrees), mouse_sensitivity, invert_y (On/Off), record_play (On/Off), language (a file in texts/).");
     r.pure("settings.get", ST, "Get Setting", [s](std::string name) {
         char buf[64] = {};
         if (API && API->get_setting) API->get_setting(API->ctx, name.c_str(), buf, sizeof buf);
@@ -1117,6 +1119,10 @@ struct LogicRuntime : Host, LogicDebugger {
         const auto it = live.find(entity);
         return it == live.end() ? nullptr : it->second.inst;
     }
+    void all_instances(std::vector<Instance*>& out) override {
+        for (const auto& [entity, l] : live) if (l.inst) out.push_back(l.inst);
+        std::sort(out.begin(), out.end(), [](const Instance* a, const Instance* b) { return a->self < b->self; });
+    }
     const Live* find_live(uint32_t entity) const {
         const auto it = live.find(entity);
         return it == live.end() || !it->second.inst ? nullptr : &it->second;
@@ -1216,17 +1222,61 @@ struct LogicRuntime : Host, LogicDebugger {
         const Live* l = find_live(entity);
         const int   g = l ? program_graph(*l->unit, path, graph) : -1;
         if (g < 0 || slot < 0) return false;
-        const NodeOutputs* o = l->unit->program.find_outputs(g, node);
+        // (In a macro: the use it is stopped in.)
+        const int          use = vm.paused_instance() == l->inst ? vm.paused_at().use : 0;
+        const NodeOutputs* o = l->unit->program.find_outputs(g, node, use);
         const Value*       v = o ? vm.frame_register(*l->inst, o->fn, o->base + slot) : nullptr;
         if (!v) return false;
-        text = display_string(*v);
+        text = shown_value(l->unit->program, *v);
         return true;
     }
     bool variable_text(uint32_t entity, const std::string& name, std::string& text) const override {
         const Live* l = find_live(entity);
         const Value* v = l ? l->inst->variable(name) : nullptr;
         if (!v) return false;
-        text = display_string(*v);
+        text = shown_value(l->unit->program, *v);
+        return true;
+    }
+    std::vector<LogicCall> calls() const override {
+        std::vector<LogicCall> out;
+        for (const VM::Call& c : vm.calls()) {
+            const Live* l = find_live(c.inst->self);
+            if (!l || l->inst != c.inst) continue;
+            LogicCall one;
+            one.entity = c.inst->self;
+            one.node   = c.at.node;
+            if (c.at.graph >= 0 && c.at.graph < static_cast<int>(l->unit->origins.size())) {
+                const GraphOrigin& o = l->unit->origins[static_cast<size_t>(c.at.graph)];
+                one.path  = o.file;
+                one.graph = o.graph;
+                one.name  = l->unit->program.graph_names[static_cast<size_t>(c.at.graph)];
+            }
+            out.push_back(std::move(one));
+        }
+        return out;
+    }
+    bool watch_text(uint32_t entity, int call, const std::string& expression, std::string& text) const override {
+        const Live* l = find_live(entity);
+        if (!l) { text = "the object does not run it"; return false; }
+        const auto  stack = vm.calls();
+        const auto* at = call >= 0 && call < static_cast<int>(stack.size()) && stack[static_cast<size_t>(call)].inst == l->inst ? &stack[static_cast<size_t>(call)] : nullptr;
+        const auto* fn = at ? &l->unit->program.fns[static_cast<size_t>(at->fn)] : nullptr;
+        // A macro has its own local variables, not those of the function it is used in.
+        std::vector<std::pair<std::string, int>> own;
+        if (fn) for (const auto& [name, reg] : fn->named) {
+            if (at->at.use == 0 && name[0] != '#') own.emplace_back(name, reg);
+            else if (const std::string n = macro_local_of(at->at.use, name); !n.empty()) own.emplace_back(n, reg);
+        }
+        WatchNames names;
+        for (const VarInfo& v : l->unit->program.vars) names.names.push_back(v.name);
+        for (const auto& [name, reg] : own) { (void)reg; names.names.push_back(name); }
+        names.value = [&](const std::string& name) -> const Value* {
+            for (const auto& [n, reg] : own) if (n == name) return vm.call_register(at->depth, reg);
+            return l->inst->variable(name);
+        };
+        Value v;
+        if (!work_out(l->unit->program, expression, names, v, text)) return false;
+        text = shown_value(l->unit->program, v);
         return true;
     }
 
@@ -1515,16 +1565,18 @@ public:
     std::string saved(uint32_t, scene::Scene& scene) override {
         std::string out;
         if (!inst_) return out;
-        const auto text = [&](const Value& v) {
-            if (v.type.kind != Kind::Entity) return literal_text(v);
-            const auto object = scene.GetEntityById(v.as_entity());
+        // Objects by the id they keep, wherever they stand: in a list, a map, a struct.
+        EntityText objects;
+        objects.write = [&](uint32_t id) {
+            const auto object = scene.GetEntityById(id);
             return std::to_string(object ? object->GetPermanentId() : 0);
         };
+        const auto text = [&](const Value& v) { return literal_text(v, &objects); };
         for (size_t i = 0; i < program_->vars.size() && i < inst_->vars.size(); ++i) {
             const VarInfo& v = program_->vars[i];
-            if (v.type.kind == Kind::Struct || v.type.kind == Kind::None || v.type.kind == Kind::Any) continue;
+            if (v.type.kind == Kind::None || v.type.kind == Kind::Any) continue;
             std::string value;
-            if (v.type.array && v.type.kind == Kind::Entity) {
+            if (v.type.is_list() && v.type.kind == Kind::Entity) {
                 for (const Value& item : inst_->vars[i].items()) value += (value.empty() ? "" : " ") + text(item);
             } else value = text(inst_->vars[i]);
             out += v.name + "\t" + type_name(v.type) + "\t";
@@ -1539,6 +1591,8 @@ public:
             const auto     e  = id ? scene.GetEntityByPermanentId(id) : nullptr;
             return Value::entity(e ? e->GetId() : 0u);
         };
+        EntityText objects;
+        objects.read = [&](std::string_view text) { return object(std::string(text)).as_entity(); };
         std::istringstream in(saved);
         for (std::string line; inst_ && std::getline(in, line);) {
             const size_t name = line.find('\t'), type = name == std::string::npos ? name : line.find('\t', name + 1);
@@ -1553,13 +1607,12 @@ public:
                 else value += line[c];
             }
             Value now;
-            if (is.kind == Kind::Entity && is.array) {
+            if (is.kind == Kind::Entity && is.is_list()) {
                 std::vector<Value> items;
                 std::istringstream ids(value);
                 for (std::string id; ids >> id;) items.push_back(object(id));
                 now = Value::array(is.element(), std::move(items));
-            } else if (is.kind == Kind::Entity) now = object(value);
-            else if (!parse_literal(is, value, now)) continue;
+            } else if (!parse_literal(is, value, now, &objects)) continue;
             inst_->vars[static_cast<size_t>(i)] = std::move(now);
         }
     }

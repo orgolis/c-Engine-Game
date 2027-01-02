@@ -4,6 +4,10 @@
 //
 // How a graph becomes code.
 //
+// MACROS are written out first (macro.h): from there on no graph has one. The
+// nodes that were put in carry the place their author knows them by, and every
+// message and every entry of the debug information goes by that.
+//
 // EXEC FLOW. Every (node, exec input pin) is a block with a label. A block
 // evaluates the node's data inputs, does the node's work and jumps to the
 // block wired to its exec output, or emits OP_END when nothing is wired.
@@ -23,6 +27,8 @@
 // come back (a loop body returning to its header), so the loop code below
 // reloads what it needs after each continuation label.
 
+#include "vscript/interface.h"
+#include "vscript/macro.h"
 #include "vscript/program.h"
 
 #include <cstdlib>
@@ -67,6 +73,7 @@ const OpInfo kOps[OP_COUNT_] = {
     {"TIMELINE", oR, oR, oI},
     {"DISPATCH", oK, oR, oN}, {"BIND", oK, oR, oR},    {"CALLFO", oK, oR, oR},
     {"ENUMSTR", oR, oR, oI}, {"MKSTRUCT", oR, oR, oT}, {"FIELD", oR, oR, oI},   {"SETFIELD", oR, oR, oI},
+    {"AKEY", oR, oR, oR},
 };
 
 struct Endpoint {
@@ -80,7 +87,8 @@ uint64_t pin_key(int node, int pin) {
 
 /// One graph, analysed: shapes with wildcards resolved, and its wires indexed.
 struct GraphInfo {
-    const Graph* g = nullptr;
+    WrittenOut   out;              // the graph, its macros written out
+    const Graph* g = nullptr;      // (the same, or the script's own when it has none)
     int          index = -1;
     std::unordered_map<int, const Node*>    nodes;
     std::unordered_map<int, Shape>          shapes;
@@ -103,11 +111,30 @@ public:
 private:
     // ---- messages ------------------------------------------------------
     void error(int graph, int node, std::string text) {
-        messages_.push_back(CompileMessage{true, graph, node, std::move(text)});
+        say(true, origin(graph, node), std::move(text));
         failed_ = true;
     }
-    void warn(int graph, int node, std::string text) {
-        messages_.push_back(CompileMessage{false, graph, node, std::move(text)});
+    void warn(int graph, int node, std::string text) { say(false, origin(graph, node), std::move(text)); }
+    /// Something inside a macro is told at the node that uses it, in the graph that was written.
+    void say(bool bad, Where w, std::string text) {
+        if (w.use != 0) {
+            text = "in the macro '" + script_.graphs[static_cast<size_t>(w.graph)].name + "': " + text;
+            while (w.use != 0) w = prog_.uses[static_cast<size_t>(w.use - 1)];
+        }
+        for (const CompileMessage& m : messages_) if (m.graph == w.graph && m.node == w.node && m.text == text) return;
+        messages_.push_back(CompileMessage{bad, w.graph, w.node, std::move(text)});
+    }
+    Where origin(int graph, int node) const {
+        if (graph >= 0 && graph < static_cast<int>(infos_.size())) {
+            const auto& from = infos_[static_cast<size_t>(graph)].out.origin;
+            if (const auto it = from.find(node); it != from.end()) return it->second;
+        }
+        return Where{graph, node, 0};
+    }
+    /// What the author calls a pin: an input or output of a macro goes by its name.
+    static const std::string& pin_name(const GraphInfo& gi, int node, const std::string& pin) {
+        const auto it = gi.out.stands_for.find(node);
+        return it == gi.out.stands_for.end() ? pin : it->second;
     }
 
     // ---- analysis ------------------------------------------------------
@@ -128,19 +155,26 @@ private:
     }
     /// The value a pin or variable of this type starts with. A struct starts
     /// with the defaults its definition gives each member.
-    Value default_value(Type t, int depth = 0) const {
-        Value v = Value::default_of(t);
-        const StructDef* sd = t.array ? nullptr : script_.struct_of(t);
-        if (!sd || depth > 8) return v;   // (a struct that contains itself stops somewhere)
-        for (const Param& f : sd->fields)
-            v.fields().push_back(f.def.type == f.type && !script_.struct_of(f.type) ? f.def : default_value(f.type, depth + 1));
+    Value default_value(Type t, int depth = 0) const { return default_or(Value::default_of(t), t, depth); }
+    /// The declared default. A struct gets what its definition gives a member that was not filled
+    /// in, or that is of another type by now; so does every struct in a collection.
+    Value default_or(const Value& def, Type t, int depth = 0) const {
+        if (def.type != t) return default_value(t, depth);
+        if (t.kind != Kind::Struct || depth > 8) return def;      // (a struct that contains itself stops somewhere)
+        Value v = clone(def);
+        if (t.array) {
+            for (Value& item : v.items()) item = default_or(item, t.element(), depth + 1);
+            return v;
+        }
+        if (const StructDef* sd = script_.struct_of(t)) {
+            auto& has = v.fields();
+            has.resize(sd->fields.size());
+            for (size_t i = 0; i < has.size(); ++i) {
+                const Param& f = sd->fields[i];
+                has[i] = default_or(has[i].type == f.type ? has[i] : f.def, f.type, depth + 1);
+            }
+        }
         return v;
-    }
-    /// The declared default, unless it is a struct nobody filled in.
-    Value default_or(const Value& def, Type t) const {
-        if (def.type != t) return default_value(t);
-        if (!t.array && t.kind == Kind::Struct && def.fields().empty()) return default_value(t);
-        return def;
     }
     int native_index(const NodeDef* d) {
         for (size_t i = 0; i < prog_.natives.size(); ++i)
@@ -210,8 +244,8 @@ private:
         i.c = c;
         i.d = static_cast<uint16_t>(d);
         unit_->code.push_back(i);
-        unit_->where.push_back(unit_->cur);
-        unit_->stmt.push_back(unit_->pending_stmt);
+        unit_->where.push_back(origin(unit_->cur.graph, unit_->cur.node));
+        unit_->stmt.push_back(origin(unit_->pending_stmt.graph, unit_->pending_stmt.node));
         unit_->pending_stmt = Where{};
     }
     void start_block_scope() {
@@ -234,6 +268,7 @@ private:
     void finalize(Unit& u, int fn_index);
     void compile_event_unit();
     void compile_function(int graph_index, int fn_index);
+    void check_macro(int graph_index);
     int  load_const(const Value& v) {
         const int r = new_temp();
         emit(OP_LOADK, r, const_index(v));
@@ -309,11 +344,8 @@ void Compiler::analyse(GraphInfo& gi) {
             const Pin& open = a_open ? a : b;
             const Pin& known = a_open ? b : a;
             // An array wildcard pin wired to T[] makes the node's type T.
-            Type t = known.type;
-            if (open.type.array) {
-                if (!t.array) continue;   // reported as a type mismatch below
-                t = t.element();
-            }
+            Type t;
+            if (!node_type_from(open.type, known.type, t)) continue;   // reported as a type mismatch below, or settled by another pin
             const int id = a_open ? l.from : l.to;
             targs[id] = t;
             build_shape(*gi.nodes[id], false);
@@ -362,29 +394,30 @@ void Compiler::analyse(GraphInfo& gi) {
         if (a.type.is_exec()) {
             const uint64_t k = pin_key(l.from, fp);
             if (gi.exec_out.count(k)) {
-                error(gi.index, l.from, "the flow output '" + l.from_pin + "' has two wires; use a Sequence node");
+                error(gi.index, l.from, "the flow output '" + pin_name(gi, l.from, l.from_pin) + "' has two wires; use a Sequence node");
                 continue;
             }
             gi.exec_out[k] = Endpoint{l.to, tp};
         } else {
             const uint64_t k = pin_key(l.to, tp);
             if (gi.data_in.count(k)) {
-                error(gi.index, l.to, "the input '" + l.to_pin + "' has two wires");
+                error(gi.index, l.to, "the input '" + pin_name(gi, l.to, l.to_pin) + "' has two wires");
                 continue;
             }
             if (a.type.is_any() || b.type.is_any()) {
+                if (g.kind == GraphKind::Macro) continue;      // it is settled where the macro is used
                 error(gi.index, a.type.is_any() ? l.from : l.to,
                       "this node's type could not be worked out; wire it to something with a type");
                 continue;
             }
             bool lossy = false;
             if (!can_convert(a.type, b.type, &lossy)) {
-                error(gi.index, l.to, "cannot connect " + type_name(a.type) + " to '" + l.to_pin + "' (" +
+                error(gi.index, l.to, "cannot connect " + type_name(a.type) + " to '" + pin_name(gi, l.to, l.to_pin) + "' (" +
                                           type_name(b.type) + ")");
                 continue;
             }
             if (lossy)
-                warn(gi.index, l.to, "'" + l.to_pin + "' receives a " + type_name(a.type) +
+                warn(gi.index, l.to, "'" + pin_name(gi, l.to, l.to_pin) + "' receives a " + type_name(a.type) +
                                          " and truncates it to " + type_name(b.type));
             gi.data_in[k] = Endpoint{l.from, fp};
         }
@@ -794,9 +827,13 @@ void Compiler::emit_block(const GraphInfo& gi, int node, int pin) {
         case Builtin::ForEachBreak: {
             const bool has_break = b == Builtin::ForEachBreak;
             const int  outs = output_block(gi, node);
-            const int  elem = outs + data_output_slot(s, s.find("Element", false));
-            const int  idx = outs + data_output_slot(s, s.find("Index", false));
-            const int  arr_pin = s.find("Array", true);
+            // A list, a set, or a map (which gives its keys as well).
+            const bool  map = s.find("Map", true) >= 0;
+            const char* from = map ? "Map" : s.find("Set", true) >= 0 ? "Set" : "Array";
+            const int   elem = outs + data_output_slot(s, s.find(map ? "Value" : "Element", false));
+            const int   key = map ? outs + data_output_slot(s, s.find("Key", false)) : 0;
+            const int   idx = outs + data_output_slot(s, s.find("Index", false));
+            const int   arr_pin = s.find(from, true);
             const int  arr = node_reg("array", arr_pin >= 0 ? s.pins[static_cast<size_t>(arr_pin)].type : Type());
             const int  brk = has_break ? node_reg("break", kBool) : 0;
             if (in_name == "Break") {
@@ -804,7 +841,7 @@ void Compiler::emit_block(const GraphInfo& gi, int node, int pin) {
                 emit(OP_END);
                 break;
             }
-            input_named(gi, node, "Array", arr);
+            input_named(gi, node, from, arr);
             emit(OP_LOADK, idx, const_index(Value::integer(0)));
             if (has_break) emit(OP_LOADK, brk, const_index(Value::boolean(false)));
             const int l_top = new_label(), l_inc = new_label(), l_done = new_label();
@@ -816,6 +853,7 @@ void Compiler::emit_block(const GraphInfo& gi, int node, int pin) {
                 emit(OP_JMPF, t, l_done);
                 if (has_break) emit(OP_JMPT, brk, l_done);
                 emit(OP_AGET, elem, arr, idx);
+                if (map) emit(OP_AKEY, key, arr, idx);
             }
             emit(OP_PUSHC, l_inc);
             go(gi, node, "Loop Body");
@@ -1277,8 +1315,10 @@ void Compiler::finalize(Unit& u, int fn_index) {
         if (colon == std::string::npos || k.find(':', colon + 1) != std::string::npos) continue;
         if (k.empty() || k[0] < '0' || k[0] > '9') continue;
         NodeOutputs o;
-        o.graph = std::atoi(k.c_str());
-        o.node = std::atoi(k.c_str() + colon + 1);
+        const Where w = origin(std::atoi(k.c_str()), std::atoi(k.c_str() + colon + 1));
+        o.graph = w.graph;
+        o.node = w.node;
+        o.use = w.use;
         o.fn = fn_index;
         o.base = base;
         prog_.outputs.push_back(o);
@@ -1293,6 +1333,10 @@ void Compiler::compile_event_unit() {
     u.info.name = "<events>";
     u.info.graph = -1;
     begin_unit(u);
+    // (An event graph has local variables only from the macros in it.)
+    for (const GraphInfo& gi : infos_)
+        if (gi.g->kind == GraphKind::Event)
+            for (const Variable& v : gi.g->locals) u.info.named.emplace_back(v.name, u.local_regs[v.name] = new_persistent(v.type, &v.def));
 
     // Pass 1: every event node gets its parameter registers and a table entry,
     // so that a Call Event anywhere can refer to it.
@@ -1375,7 +1419,7 @@ void Compiler::compile_function(int graph_index, int fn_index) {
 
     // Registers: parameters first, then results, then locals.
     u.info.nparams = static_cast<int>(g.inputs.size());
-    for (const Param& p : g.inputs) new_persistent(p.type, &p.def);
+    for (const Param& p : g.inputs) u.info.named.emplace_back(p.name, new_persistent(p.type, &p.def));
     u.info.result_base = static_cast<int>(u.persistent.size());
     u.info.nresults = static_cast<int>(g.outputs.size());
     for (const Param& p : g.outputs) new_persistent(p.type, &p.def);
@@ -1385,6 +1429,7 @@ void Compiler::compile_function(int graph_index, int fn_index) {
             continue;
         }
         u.local_regs[v.name] = new_persistent(v.type, &v.def);
+        u.info.named.emplace_back(v.name, u.local_regs[v.name]);
     }
 
     const Node* entry = nullptr;
@@ -1430,10 +1475,30 @@ void Compiler::compile_function(int graph_index, int fn_index) {
     prog_.fns[static_cast<size_t>(fn_index)] = std::move(u.info);
 }
 
+void Compiler::check_macro(int graph) {
+    int first = 0, last = 0;
+    for (const Node& n : script_.graphs[static_cast<size_t>(graph)].nodes) {
+        const NodeDef* d = reg_.find(n.def);
+        const Builtin  b = d ? d->builtin : Builtin::None;
+        if (b == Builtin::Event || b == Builtin::CustomEvent) error(graph, n.id, "an event cannot be in a macro: the macro would be it as often as it is used");
+        if (b == Builtin::FnEntry && first++) error(graph, n.id, "a macro has one Inputs node; this is a second one");
+        if (b == Builtin::FnReturn && last++) error(graph, n.id, "a macro has one Outputs node; this is a second one");
+    }
+}
+
 bool Compiler::run() {
     prog_ = Program{};
     prog_.name = script_.name;
-    for (const EnumDef& e : script_.enums) prog_.enums.push_back(e.entries);
+    for (const std::string& i : script_.interfaces) prog_.interfaces.push_back(interface_name(i));
+    for (const EnumDef& e : script_.enums) {
+        prog_.enums.push_back(e.entries);
+        prog_.enum_names.push_back(e.name);
+    }
+    for (const StructDef& d : script_.structs) {
+        prog_.struct_names.push_back(d.name);
+        prog_.structs.emplace_back();
+        for (const Param& p : d.fields) prog_.structs.back().push_back({p.name, p.type});
+    }
 
     // Variables.
     std::unordered_set<std::string> seen;
@@ -1457,9 +1522,14 @@ bool Compiler::run() {
     // Function table first, so calls can be compiled in any order.
     prog_.fns.resize(1);
     seen.clear();
+    std::unordered_set<std::string> macros;
     for (size_t i = 0; i < script_.graphs.size(); ++i) {
         const Graph& g = script_.graphs[i];
         prog_.graph_names.push_back(g.name);
+        if (g.kind == GraphKind::Macro) {
+            if (!macros.insert(g.name).second) error(static_cast<int>(i), 0, "two macros are named '" + g.name + "'");
+            check_macro(static_cast<int>(i));
+        }
         if (g.kind != GraphKind::Function) continue;
         if (!seen.insert(g.name).second) {
             error(static_cast<int>(i), 0, "two functions are named '" + g.name + "'");
@@ -1471,9 +1541,19 @@ bool Compiler::run() {
 
     infos_.resize(script_.graphs.size());
     for (size_t i = 0; i < script_.graphs.size(); ++i) {
-        infos_[i].g = &script_.graphs[i];
-        infos_[i].index = static_cast<int>(i);
-        analyse(infos_[i]);
+        GraphInfo& gi = infos_[i];
+        gi.g = &script_.graphs[i];
+        gi.index = static_cast<int>(i);
+        const auto macro = [&](const Node& n) { const NodeDef* d = reg_.find(n.def); return d && d->builtin == Builtin::MacroUse; };
+        // (A macro is looked at as it was written; what it uses is written out where it is used.)
+        if (gi.g->kind != GraphKind::Macro && std::any_of(gi.g->nodes.begin(), gi.g->nodes.end(), macro)) {
+            gi.out = write_out_macros(reg_, script_, gi.index, prog_.uses, [&](Where w, std::string text) {
+                say(true, w, std::move(text));
+                failed_ = true;
+            });
+            gi.g = &gi.out.graph;
+        }
+        analyse(gi);
     }
 
     compile_event_unit();

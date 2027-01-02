@@ -121,7 +121,9 @@ writes into its own folder -- and starts the program. It needs 64-bit Windows
 | `saves/` | F6 / F9 and scripted saves |
 
 The game's own log and crash reports go where the engine's do,
-`%LOCALAPPDATA%\GameWorldshaper\diagnostics\`.
+`%LOCALAPPDATA%\GameWorldshaper\diagnostics\`. A player who wants to help can turn on a
+recording in the engine's pause menu: after a crash, the whole game up to there lies beside the
+report, and you can play it back ([REPLAY.md](systems/REPLAY.md)).
 
 **Nothing of the editor in it.** The game draws its whole HUD as Play does in
 the editor -- what E would do and the names of things to pick up, the

@@ -78,9 +78,10 @@ uint64_t permanent_id_from(uint64_t seed, uint64_t n) {
 // ============================================================================
 
 uint32_t Entity::next_id_ = 1;
+std::vector<uint32_t> Entity::planned_ids_;
 
 Entity::Entity(const std::string& name) 
-    : name_(name), id_(next_id_++) {
+    : name_(name), id_(TakeId()) {
     spdlog::debug("Created entity: {} (ID: {})", name_, id_);
 }
 

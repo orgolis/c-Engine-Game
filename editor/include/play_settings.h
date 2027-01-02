@@ -118,7 +118,7 @@ public:
         if (name == "language") return game_texts().languages();
         if (name == "fov") return {"Camera", "70", "80", "90", "100", "110"};
         if (name == "ambient_occlusion" || name == "reflections" || name == "clouds" || name == "volumetric" ||
-            name == "vsync" || name == "invert_y" || name == "fullscreen")
+            name == "vsync" || name == "invert_y" || name == "fullscreen" || name == "record_play")
             return {"On", "Off"};
         return {};
     }

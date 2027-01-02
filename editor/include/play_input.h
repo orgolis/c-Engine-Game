@@ -74,6 +74,10 @@ public:
     struct Menus { float view_w = 0, view_h = 0, x = 0, y = 0, wheel = 0; std::uint8_t keys = 0; std::vector<std::uint32_t> typed; };
     const Menus& read_menus(float x, float y, float w, float h);
 
+    /// The program is about to die, in the middle of a frame: that one is written too. It is
+    /// the one that matters. Only from the main loop's thread.
+    void dying() noexcept;
+
     /// The frame is over. `sum` is asked for once a second of the game.
     void end_frame(const std::function<playtest::TapeSum()>& sum);
 

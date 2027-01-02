@@ -27,6 +27,15 @@ struct LogicDebugTarget {
     std::string path;
 };
 
+/// One of the calls that led to where a script is stopped.
+struct LogicCall {
+    uint32_t    entity = 0;
+    std::string path;          // the graph's own file ...
+    int         graph = -1;    // ... and its index in there
+    int         node = 0;
+    std::string name;          // the function, or the event graph
+};
+
 enum class LogicStep : uint8_t { Continue, Into, Over, Out };
 
 class LogicDebugger {
@@ -60,6 +69,13 @@ public:
     virtual bool output_text(uint32_t entity, const std::string& path, int graph, int node, int slot, std::string& text) const = 0;
     /// The current value of one of the script's variables on that object.
     virtual bool variable_text(uint32_t entity, const std::string& name, std::string& text) const = 0;
+
+    /// The calls that led to where it is stopped, the innermost first. Empty while nothing is.
+    virtual std::vector<LogicCall> calls() const = 0;
+    /// What `expression` (vscript/watch.h) comes to on that object: over the script's variables
+    /// and, while it is stopped, the parameters and local variables of call number `call`.
+    /// False when it cannot be worked out; `text` then says why.
+    virtual bool watch_text(uint32_t entity, int call, const std::string& expression, std::string& text) const = 0;
 };
 
 /// The debugger of the logic host that was created last (the editor makes

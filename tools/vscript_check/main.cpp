@@ -10,7 +10,11 @@
 // Pure CPU, no device. Prints "vscript_check: ALL OK (N checks)" and exits 0.
 // ====================
 
+#include "vscript/collapse.h"
+#include "vscript/find.h"
+#include "vscript/watch.h"
 #include "vscript/io.h"
+#include "vscript/interface.h"
 #include "vscript/link.h"
 #include "vscript/program.h"
 #include "vscript/vm.h"
@@ -444,6 +448,7 @@ struct World : TestHost {
     Instance* find_instance(uint32_t e) override {
         return e >= 1 && e <= units.size() ? units[e - 1]->inst.get() : nullptr;
     }
+    void all_instances(std::vector<Instance*>& all) override { for (const auto& u : units) if (u->inst) all.push_back(u->inst.get()); }
     std::string fire(int entity, const char* event, const Value* args = nullptr, int nargs = 0) {
         out.clear();
         vm.fire(inst(entity), event, args, nargs);
@@ -1233,6 +1238,464 @@ void test_debugger() {
     }
 }
 
+void test_tools() {
+    std::printf("-- find, collapse, watch, call stack\n");
+    {   // begin -> health = health - 10 -> print(health) -> print "end"
+        Rig r; Graph& g = r.events();
+        r.script.add_variable("health", kFloat, Value::number(50.0));
+        const int ev = node(g, "event.begin_play"), set = node(g, "var.set", "health"), get = node(g, "var.get", "health");
+        const int sub = node(g, "math.sub"), p = print_node(g), end = print_node(g, "the end");
+        lit(g, sub, "B", Value::number(10.0));
+        g.link(get, "Value", sub, "A"); g.link(sub, "Result", set, "Value"); g.link(get, "Value", p, "Text");
+        chain(g, {ev, set, p, end});
+        const bool built = r.build();
+        const std::string before = r.run();
+        check(built && !before.empty(), "a graph to work on: " + r.first_error());
+
+        check(find_in_script(r.reg, r.script, "THE end").size() == 1 && find_in_script(r.reg, r.script, "the end")[0].node == end,
+              "a word in a pin's value is found, whatever its capitals");
+        check(find_in_script(r.reg, r.script, "health").size() == 3 && find_in_script(r.reg, r.script, "health")[0].graph == -1,
+              "a variable is found where it is declared, read and set");
+        check(find_uses(r.reg, r.script, NameOf::Variable, "health").size() == 2 && find_uses(r.reg, r.script, NameOf::Event, "health").empty(),
+              "the uses of a variable are the nodes that read or set it");
+        check(find_in_script(r.reg, r.script, "  ").empty(), "nothing typed finds nothing");
+
+        const Script was = r.script;
+        check(!collapse_to_function(r.reg, r.script, r.script, 0, {ev, set}, "Hurt").why.empty() && r.script.graphs.size() == 1,
+              "an event is not taken into a function, and nothing was changed");
+        // `get` stays outside: it is read again after health was set, so it has to be read inside.
+        const Collapsed c = collapse_to_function(r.reg, r.script, r.script, 0, {set, sub, p}, "Hurt");
+        check(c.why.empty() && c.function == 1 && r.script.graphs[1].name == "Hurt" && !r.script.graphs[1].pure, "three nodes become a function: " + c.why);
+        check(r.script.graphs[1].inputs.empty() && r.script.graphs[0].nodes.size() == 3, "what the function can read itself it is not handed, and the unused node is gone");
+        r.host.out.clear();
+        check(r.build() && r.run() == before, "and the script does the same as before: " + r.first_error());
+        const Collapsed again = collapse_to_function(r.reg, r.script, r.script, 0, {end}, "Hurt");
+        check(again.why.empty() && r.script.graphs[2].name == "Hurt2" && r.build() && r.run() == before, "a name that is taken gets a number");
+    }
+    {   // values only: print((a + 2) * a)
+        Rig r; Graph& g = r.events();
+        r.script.add_variable("a", kFloat, Value::number(3.0));
+        const int ev = node(g, "event.begin_play"), get = node(g, "var.get", "a"), add = node(g, "math.add"), mul = node(g, "math.mul"), p = print_node(g);
+        lit(g, add, "B", Value::number(2.0));
+        g.link(get, "Value", add, "A"); g.link(add, "Result", mul, "A"); g.link(get, "Value", mul, "B"); g.link(mul, "Result", p, "Text");
+        chain(g, {ev, p});
+        r.build();
+        const std::string before = r.run();
+        const Collapsed   c = collapse_to_function(r.reg, r.script, r.script, 0, {add, mul}, "Sum");
+        check(c.why.empty() && r.script.graphs[1].pure && r.script.graphs[1].inputs.size() == 1 && r.script.graphs[1].inputs[0].name == "a" &&
+                  r.script.graphs[1].outputs.size() == 1, "nodes without flow become a pure function with one input and one result: " + c.why);
+        check(r.build() && r.run() == before && before.find("15") != std::string::npos, "which works out the same: " + r.first_error());
+    }
+    {   // for 0..2 { print Index } -> print "done"
+        Rig r; Graph& g = r.events();
+        const int ev = node(g, "event.begin_play"), loop = node(g, "flow.for"), p = print_node(g), done = print_node(g, "done");
+        lit(g, loop, "Last Index", Value::integer(2));
+        g.link(ev, "Then", loop, "In"); g.link(loop, "Loop Body", p, "In"); g.link(loop, "Index", p, "Text"); g.link(loop, "Completed", done, "In");
+        r.build();
+        const std::string before = r.run();
+        check(!collapse_to_function(r.reg, r.script, r.script, 0, {p, done}, "F").why.empty(), "two beginnings are refused");
+        const Collapsed c = collapse_to_function(r.reg, r.script, r.script, 0, {loop, p}, "Count");
+        check(c.why.empty() && r.build() && r.run() == before && before == "0,1,2,done", "a loop with its body becomes a function: " + c.why + r.first_error() + " " + before);
+    }
+    {   // a branch of which one way ends
+        Rig r; Graph& g = r.events();
+        const int ev = node(g, "event.begin_play"), br = node(g, "flow.branch"), a = print_node(g, "a"), b = print_node(g, "b"), d = node(g, "flow.delay");
+        g.link(ev, "Then", br, "In"); g.link(br, "True", a, "In"); g.link(a, "Then", d, "In"); g.link(br, "False", b, "In");
+        check(!collapse_to_function(r.reg, r.script, r.script, 0, {br, a}, "F").why.empty(), "two ways out are refused");
+        check(!collapse_to_function(r.reg, r.script, r.script, 0, {br, a, b}, "F").why.empty(), "so is one way that goes on while the other ends");
+        check(!collapse_to_function(r.reg, r.script, r.script, 0, {d}, "F").why.empty(), "and a node that waits");
+        g.link(b, "Then", d, "In");
+        check(collapse_to_function(r.reg, r.script, r.script, 0, {br, a, b}, "F").why.empty() && r.build(), "two ways that meet are fine: " + r.first_error());
+    }
+    {   // Outer(n) calls Inner(n + 1), which is stopped
+        Rig r;
+        Graph& in = r.script.add_graph(GraphKind::Function, "Inner");
+        in.inputs.push_back({"depth", kFloat, Value::number(0.0)});
+        const int ie = node(in, "fn.entry"), ip = print_node(in, "here"), ir = node(in, "fn.return");
+        chain(in, {ie, ip, ir});
+        Graph& out = r.script.add_graph(GraphKind::Function, "Outer");
+        out.inputs.push_back({"n", kFloat, Value::number(0.0)});
+        const int oe = node(out, "fn.entry"), add = node(out, "math.add"), call = node(out, "fn.call", "Inner"), oret = node(out, "fn.return");
+        lit(out, add, "B", Value::number(1.0));
+        out.link(oe, "n", add, "A"); out.link(add, "Result", call, "depth");
+        chain(out, {oe, call, oret});
+        Graph& g = r.events();
+        const int ev = node(g, "event.begin_play"), top = node(g, "fn.call", "Outer");
+        lit(g, top, "n", Value::number(4.0));
+        chain(g, {ev, top});
+        StructDef item;
+        item.name = "Item";
+        item.fields.push_back({"count", kInt, Value::integer(0)});
+        r.script.structs.push_back(item);
+        r.script.enums.push_back({"Mood", {"Calm", "Angry"}});
+        r.script.add_variable("max health", kFloat, Value::number(80.0));
+        r.script.add_variable("max", kInt, Value::integer(7));
+        r.script.add_variable("at", kVec3, Value::vec3({3.0f, 0.0f, 4.0f}));
+        r.script.add_variable("bag", Type(Kind::Int, true), Value::array(kInt, {Value::integer(5), Value::integer(6)}));
+        r.script.add_variable("mood", Type(Kind::Enum, false, 1));
+        r.script.add_variable("item", Type(Kind::Struct, false, 1));
+        const bool built = r.build();
+        check(built, "functions that call each other: " + r.first_error());
+        if (!built) return;
+        check(rename_param(r.reg, r.script, 0, true, "depth", "how deep") && !rename_param(r.reg, r.script, 0, true, "how deep", "In") && r.build() &&
+                  r.script.graphs[1].links.size() == 4, "a parameter gets another name: " + r.first_error());
+        check(rename_param(r.reg, r.script, 0, true, "how deep", "depth") && r.build(), "and its old one back");
+        r.vm.set_breakpoint(&r.prog, 0, ip, true);
+        r.run();
+        const auto calls = r.vm.calls();
+        check(calls.size() == 3 && calls[0].at.graph == 0 && calls[0].at.node == ip && calls[1].at.graph == 1 && calls[1].at.node == call &&
+                  calls[2].at.graph == 2 && calls[2].at.node == top && calls[2].fn == 0, "the call stack names each call, the innermost first");
+        const int fn = r.prog.find_function("Outer");
+        const Value* n = r.vm.frame_register(*r.inst, fn, 0);
+        check(n && n->as_float() == 4.0, "the values of a function that waits for another can be seen");
+        const auto& named = r.prog.fns[static_cast<std::size_t>(r.prog.find_function("Inner"))].named;
+        check(named.size() == 1 && named[0].first == "depth" && r.vm.call_register(0, named[0].second)->as_float() == 5.0, "parameters have their names");
+
+        WatchNames names;
+        for (const VarInfo& v : r.prog.vars) names.names.push_back(v.name);
+        names.value = [&](const std::string& name) -> const Value* { return r.inst->variable(name); };
+        const auto is = [&](const char* text, const char* wanted) {
+            Value v; std::string why;
+            const std::string got = work_out(r.prog, text, names, v, why) ? shown_value(r.prog, v) : "? " + why;
+            check(got == wanted, std::string(text) + " -> " + got);
+        };
+        is("max health / 4 + max", "27.0");
+        is("2 + 3 * (4 - 1)", "11");
+        is("max % 4 == 3 and not (max > 10)", "true");
+        is("at.z - at.x", "1.0");
+        is("length(at)", "5.0");
+        is("at * 2 == at + at", "true");
+        is("bag[1] + count(bag)", "8");
+        is("bag", "[5, 6]");
+        is("mood", "Calm");
+        is("mood == \"Calm\"", "true");
+        is("item", "{count: 0}");
+        is("item.count + 1", "1");
+        is("max(max, 9)", "9");
+        is("-max", "-7");
+        for (const char* wrong : {"", "max +", "bag[2]", "(max", "nobody", "max 3", "max / 0", "at.q", "\"open", "count(max)", "bag[0", "max max health"}) {
+            Value v; std::string why;
+            const bool worked = work_out(r.prog, wrong, names, v, why);
+            check(!worked && !why.empty(), std::string("refused: ") + wrong + " (" + why + ")");
+        }
+        r.vm.resume();
+        check(r.vm.calls().empty(), "no calls while nothing is stopped");
+    }
+}
+
+void test_collections() {
+    std::printf("-- maps, sets, struct defaults\n");
+    const Type by_text = kFloat.as_map(Form::MapString), by_number = kString.as_map(Form::MapInt), names = kString.as_set();
+    for (const Type t : {by_text, by_number, names, kVec3.as_map(Form::MapEntity), kInt.as_array(), Type(Kind::Struct, true, 2, Form::MapString)}) {
+        Type back;
+        check(parse_type(type_name(t), back) && back == t, "the type " + type_name(t) + " survives its text");
+    }
+    Value m = Value::collection(by_text);
+    check(m.put(Value::string("iron"), Value::number(3)) && m.put(Value::string("a|b\\"), Value::number(1)) && m.put(Value::string(""), Value::number(9)) &&
+              !m.put(Value::string("iron"), Value::number(4)) && m.items().size() == 3 && m.items()[static_cast<size_t>(m.find(Value::string("iron")))].as_float() == 4.0,
+          "a map keeps one value for each key");
+    Value back;
+    check(parse_literal(by_text, literal_text(m), back) && equals(m, back), "a map survives its text, odd keys included: " + literal_text(m));
+    Value copy = clone(m);
+    check(copy.take(Value::string("iron")) && !copy.take(Value::string("iron")) && m.items().size() == 3 && !equals(m, copy), "a copy of a map is its own");
+    Value s = Value::collection(names);
+    for (const char* n : {"c", "a", "b", "a"}) s.put(Value::string(n));
+    check(display_string(s) == "{a, b, c}" && parse_literal(names, literal_text(s), back) && equals(s, back), "a set has each thing once, in order: " + display_string(s));
+    {   // many
+        Value big = Value::collection(Type(kInt).as_map(Form::MapInt));
+        for (int i = 0; i < 20000; ++i) big.put(Value::integer((i * 7919) % 20011), Value::integer(i));
+        bool all = big.items().size() == 20000;
+        for (int i = 0; i < 20000; i += 37) { const int at = big.find(Value::integer((i * 7919) % 20011)); all = all && at >= 0 && big.items()[static_cast<size_t>(at)].as_int() == i; }
+        check(all, "20,000 entries are all found again");
+    }
+    {   // a struct says what its members are, so it can be read without its definition
+        const Type st(Kind::Struct, false, 1);
+        Value      v = Value::default_of(st);
+        v.fields() = {Value::integer(5), Value::string("x|y"), Value::vec3({1, 2, 3}), Value::array(kInt, {Value::integer(1), Value::integer(2)})};
+        check(parse_literal(st, literal_text(v), back) && equals(v, back), "a struct survives its text: " + literal_text(v));
+        EntityText names_of;
+        names_of.write = [](uint32_t e) { return "id" + std::to_string(e * 10); };
+        names_of.read  = [](std::string_view t) { return static_cast<uint32_t>(std::atoi(std::string(t.substr(2)).c_str()) / 10); };
+        v.fields() = {Value::entity(7)};
+        check(literal_text(v, &names_of) == "entity:id70" && parse_literal(st, "entity:id70", back, &names_of) && equals(v, back), "with objects by another name where that is asked for");
+    }
+
+    Rig r; Graph& g = r.events();
+    r.script.structs.push_back(StructDef{"Item", {{"count", kInt, Value::integer(1)}, {"name", kString, Value::string("stone")}}});
+    const Type item(Kind::Struct, false, 1);
+    Value one = Value::default_of(item);
+    one.fields() = {Value::integer(12)};               // the second member was added to the struct later
+    r.script.add_variable("one", item, one);
+    Value shop = Value::collection(item.as_map(Form::MapString));
+    shop.put(Value::string("axe"), one);
+    r.script.add_variable("shop", item.as_map(Form::MapString), shop);
+    r.script.add_variable("gold", by_text, m);
+    r.script.add_variable("seen", names);
+    const int ev = node(g, "event.begin_play"), set = node(g, "map.set"), gold = node(g, "var.get", "gold");
+    lit(g, set, "Key", Value::string("wood")); lit(g, set, "Value", Value::number(2.5));
+    const int loop = node(g, "flow.for_each_map"), p = print_node(g), add = node(g, "set.add"), seen = node(g, "var.get", "seen");
+    g.link(ev, "Then", set, "In"); g.link(gold, "Value", set, "Map"); g.link(set, "Then", loop, "In"); g.link(gold, "Value", loop, "Map");
+    g.link(loop, "Loop Body", p, "In"); g.link(loop, "Value", p, "Text"); g.link(p, "Then", add, "In"); g.link(seen, "Value", add, "Set"); g.link(loop, "Key", add, "Item");
+    const int get = node(g, "map.get"), has = node(g, "set.has"), p2 = print_node(g), p3 = print_node(g), p4 = print_node(g);
+    g.link(gold, "Value", get, "Map"); lit(g, get, "Key", Value::string("wood"));
+    g.link(seen, "Value", has, "Set"); lit(g, has, "Item", Value::string("wood"));
+    const int cnt = node(g, "map.count"), sg = node(g, "var.get", "shop");
+    g.link(sg, "Value", cnt, "Map");
+    g.link(loop, "Completed", p2, "In"); g.link(get, "Value", p2, "Text"); chain(g, {p2, p3, p4}); g.link(has, "Result", p3, "Text"); g.link(cnt, "Count", p4, "Text");
+    check(r.build(), "nodes about maps and sets take their types from the wires: " + r.first_error());
+    if (!r.inst) return;
+    check(r.run() == "9.0,1.0,4.0,2.5,2.5,true,1", "set, go through, find, has, count: " + r.host.joined());
+    check(r.inst->variable("one")->fields().size() == 2 && r.inst->variable("one")->fields()[0].as_int() == 12 && r.inst->variable("one")->fields()[1].str() == "stone",
+          "a struct variable starts with its own values, and the definition's where it has none");
+    check(r.inst->variable("shop")->items()[0].fields().size() == 2, "so do the structs in a map");
+    check(r.prog.vars[2].def.items().size() == 3 && r.inst->variable("gold")->items().size() == 4, "the default itself is not written to");
+    Script read;
+    check(from_text(to_text(r.script), read) && to_text(read) == to_text(r.script) && equals(read.variables[1].def, shop), "all of it is in the file");
+    drop_member(read, item, 0);
+    check(read.variables[0].def.fields().empty() && read.variables[1].def.items()[0].fields().empty() && shop.items()[0].fields().size() == 1,
+          "a member taken out of a struct is taken out of every value of it");
+    {
+        Rig q; Graph& h = q.events();
+        q.script.add_variable("gold", by_text);
+        const int e = node(h, "event.begin_play"), a = node(h, "array.add"), v = node(h, "var.get", "gold");
+        h.link(e, "Then", a, "In"); h.link(v, "Value", a, "Array");
+        check(!q.build() && q.has_error("cannot connect"), "a map does not go into a node for arrays");
+    }
+    WatchNames w;
+    for (const VarInfo& v : r.prog.vars) w.names.push_back(v.name);
+    w.value = [&](const std::string& name) -> const Value* { return r.inst->variable(name); };
+    const auto shown = [&](const char* text) { Value v; std::string why; return work_out(r.prog, text, w, v, why) ? shown_value(r.prog, v) : "? " + why; };
+    check(shown("gold[\"wood\"] * 2") == "5.0" && shown("gold.count") == "4" && shown("shop[\"axe\"].name") == "stone" && shown("shop") == "{axe: {count: 12, name: stone}}" &&
+              shown("gold[\"gone\"]").front() == '?' && shown("seen").front() == '{', "a watch looks into maps by their key: " + shown("shop"));
+}
+
+/// A macro with the pins it is given; its Inputs node is 1, its Outputs node 2.
+Graph& add_macro(Script& s, const char* name, std::vector<Param> in, std::vector<Param> out) {
+    Graph& m  = s.add_graph(GraphKind::Macro, name);
+    m.inputs  = std::move(in);
+    m.outputs = std::move(out);
+    node(m, "fn.entry");
+    node(m, "fn.return");
+    return m;
+}
+
+void test_macros() {
+    std::printf("-- macros\n");
+    const Param in{"In", kExec, {}}, then{"Then", kExec, {}};
+    {
+        // Two ways out, a value in and one back: "Is it big?".
+        Rig r;
+        add_macro(r.script, "sort", {in, Param{"x", kFloat, Value::number(5)}}, {Param{"Big", kExec, {}}, Param{"Small", kExec, {}}, Param{"twice", kFloat, Value::number(0)}});
+        {
+            Graph& m = *r.script.find_graph("sort");
+            const int br = node(m, "flow.branch"), gt = node(m, "math.greater"), mul = node(m, "math.mul");
+            m.find(gt)->targ = m.find(mul)->targ = kFloat;
+            lit(m, gt, "B", Value::number(10)); lit(m, mul, "B", Value::number(2));
+            m.link(1, "In", br, "In"); m.link(1, "x", gt, "A"); m.link(gt, "Result", br, "Condition");
+            m.link(br, "True", 2, "Big"); m.link(br, "False", 2, "Small");
+            m.link(1, "x", mul, "A"); m.link(mul, "Result", 2, "twice");
+        }
+        Graph& g = r.events();
+        const int ev = node(g, "event.begin_play"), a = node(g, "macro.use", "sort"), b = node(g, "macro.use", "sort");
+        const int big = print_node(g, "big"), small = print_node(g, "small"), t = print_node(g);
+        lit(g, b, "x", Value::integer(40));
+        g.link(ev, "Then", a, "In"); g.link(a, "Small", small, "In"); g.link(small, "Then", b, "In"); g.link(b, "Big", big, "In");
+        chain(g, {big, t}); g.link(b, "twice", t, "Text");
+        check(r.build() && r.run() == "small,big,80.0", "a macro goes out at different places and gives values back: " + r.first_error() + r.host.joined());
+        check(r.prog.uses.size() == 2 && r.prog.uses[0].node == a && r.prog.uses[1].node == b && r.prog.fns.size() == 1, "it is written out where it is used, not called");
+        Script again;
+        check(from_text(to_text(r.script), again) && again.graphs[0].kind == GraphKind::Macro && to_text(again) == to_text(r.script), "a macro survives the file");
+        check(rename_param(r.reg, r.script, 0, false, "Big", "Large") && rename_param(r.reg, r.script, 0, true, "x", "value") && r.build() && r.run() == "small,big,80.0",
+              "its pins can be renamed, flow pins too: " + r.first_error());
+        check(find_uses(r.reg, r.script, NameOf::Macro, "sort").size() == 2, "every use of a macro is found");
+        r.script.find_graph("sort")->outputs.pop_back();
+        check(!r.build() && r.has_error("has no output 'twice'"), "a wire to a pin the macro does not have any more is an error at the node");
+    }
+    {
+        // It waits, and it has its own state and variables for each use.
+        Rig r;
+        add_macro(r.script, "pause", {in}, {then});
+        {
+            Graph& m = *r.script.find_graph("pause");
+            m.locals.push_back(Variable{"n", kInt, Value::integer(0), false, {}, {}});
+            const int get = node(m, "local.get", "n"), add = node(m, "math.add"), set = node(m, "local.set", "n"), p = print_node(m), d = node(m, "flow.delay");
+            m.find(add)->targ = kInt; lit(m, add, "B", Value::integer(1)); lit(m, d, "Duration", Value::number(1));
+            m.link(1, "In", set, "In"); m.link(get, "Value", add, "A"); m.link(add, "Result", set, "Value");
+            chain(m, {set, p, d}); m.link(set, "Value", p, "Text"); m.link(d, "Completed", 2, "Then");
+        }
+        Graph& g = r.events();
+        const int ev = node(g, "event.begin_play"), a = node(g, "macro.use", "pause"), b = node(g, "macro.use", "pause"), p = print_node(g, "end");
+        chain(g, {ev, a, b, p});
+        check(r.build(), "a macro may wait in an event graph: " + r.first_error());
+        r.run(); r.vm.tick(1.1); r.vm.tick(1.1);
+        const std::string once = r.host.joined();
+        r.run(); r.vm.tick(1.1); r.vm.tick(1.1);
+        check(once == "1,1,end" && r.host.joined() == "2,2,end", "each use has its own variables, and keeps them: " + once + " then " + r.host.joined());
+
+        Graph& f = r.script.add_graph(GraphKind::Function, "f");
+        const int en = node(f, "fn.entry"), u = node(f, "macro.use", "pause");
+        chain(f, {en, u});
+        check(!r.build() && r.has_error("in the macro 'pause'") && r.has_error("cannot wait") && r.msgs[0].graph == 2 && r.msgs[0].node == u,
+              "in a function it may not, and that is said at the node that uses it");
+    }
+    {
+        // Macros in macros, and one that uses itself.
+        Rig r;
+        add_macro(r.script, "say", {in, Param{"what", Type(Kind::Any), {}}}, {then});
+        { Graph& m = *r.script.find_graph("say"); const int p = print_node(m); m.link(1, "In", p, "In"); m.link(1, "what", p, "Text"); m.link(p, "Then", 2, "Then"); }
+        add_macro(r.script, "twice", {in, Param{"n", kInt, Value::integer(7)}}, {then});
+        {
+            Graph& m = *r.script.find_graph("twice");
+            const int a = node(m, "macro.use", "say"), b = node(m, "macro.use", "say");
+            m.link(1, "In", a, "In"); chain(m, {a, b}); m.link(b, "Then", 2, "Then"); m.link(1, "n", a, "what"); m.link(1, "n", b, "what");
+        }
+        Graph& g = r.events();
+        const int ev = node(g, "event.begin_play"), a = node(g, "macro.use", "twice"), v = node(g, "macro.use", "say"), vec = node(g, "vec3.make");
+        chain(g, {ev, a, v}); g.link(vec, "Result", v, "what");
+        check(r.build() && r.run().rfind("7,7,", 0) == 0 && r.host.out.size() == 3, "macros in macros; a pin of any type takes what it is wired to: " + r.first_error() + r.host.joined());
+        // Through the debugger: stop inside, see the way out.
+        const int pn = 3;
+        r.vm.set_breakpoint(&r.prog, 0, pn, true);
+        r.run();
+        const auto calls = r.vm.calls();
+        check(r.vm.state() == RunState::Paused && calls.size() == 3 && calls[0].at.graph == 0 && calls[0].at.node == pn && calls[1].at.graph == 1 && calls[1].at.node == 3 &&
+                  calls[2].at.graph == 2 && calls[2].at.node == a && calls[2].depth == 0, "a breakpoint in a macro stops in every use, and the calls show where it is used");
+        r.vm.resume(VM::Step::Over);
+        check(r.vm.state() == RunState::Paused && r.vm.paused_at().node == 2 && r.vm.paused_at().graph == 0, "a step goes on to the macro's Outputs");
+        r.vm.resume();
+        check(r.vm.paused_at().use != calls[0].at.use && r.vm.paused_at().node == pn, "and the next stop is the second use");
+        r.vm.abort();
+
+        Graph& m = *r.script.find_graph("say");
+        const int self = node(m, "macro.use", "twice"); m.link(1, "In", self, "In");
+        m.links.erase(m.links.begin());
+        check(!r.build() && r.has_error("uses itself"), "a macro that uses itself is an error");
+        node(m, "event.tick");
+        check(!r.build() && r.has_error("an event cannot be in a macro"), "and so is an event in one");
+    }
+    {
+        // Nodes become a macro: two ways in, a wait, two ways out.
+        Rig r; Graph& g = r.events();
+        r.script.add_variable("n", kInt, Value::integer(3));
+        const int ev = node(g, "event.begin_play"), e2 = node(g, "event.custom", "two"), gate = node(g, "flow.gate"), d = node(g, "flow.delay"), get = node(g, "var.get", "n"), p = print_node(g), after = print_node(g, "after");
+        lit(g, d, "Duration", Value::number(1));
+        g.link(ev, "Then", gate, "Enter"); g.link(e2, "Then", gate, "Close"); g.link(gate, "Exit", p, "In"); g.link(get, "Value", p, "Text"); chain(g, {p, d}); g.link(d, "Completed", after, "In");
+        r.build();
+        const auto run = [&] { std::string s = r.run(); r.vm.tick(1.1); s = r.host.joined(); r.run("two"); return s + "|" + r.run(); };
+        const std::string was = run();
+        const Collapsed c = collapse_to_macro(r.reg, r.script, r.script, 0, {gate, d, p}, "Doorway");
+        check(c.why.empty() && r.build() && run() == was && was == "3,after|", "nodes with two ways in and a wait become a macro, and the script does the same: " + c.why + r.first_error());
+        const Graph& m = r.script.graphs[static_cast<size_t>(c.function)];
+        check(m.inputs.size() == 3 && m.outputs.size() == 1, "one pin for each place the flow comes in, and for the value");
+        check(!collapse_to_macro(r.reg, r.script, r.script, 0, {ev}, "X").why.empty(), "an event stays outside");
+    }
+    {
+        // From a library, and a parent's macro of the same name.
+        Files f;
+        Script& lib = f.add("lib");
+        { Graph& m = add_macro(lib, "hello", {in}, {then}); const int p = print_node(m, "lib"); m.link(1, "In", p, "In"); m.link(p, "Then", 2, "Then"); }
+        Script& base = f.add("base");
+        { Graph& m = add_macro(base, "hi", {in}, {then}); const int p = print_node(m, "base"); m.link(1, "In", p, "In"); m.link(p, "Then", 2, "Then"); }
+        { Graph& g = base.graphs[0]; const int ev = node(g, "event.custom", "greet"), u = node(g, "macro.use", "hi"); chain(g, {ev, u}); }
+        Script& s = f.add("user");
+        s.parent = "base"; s.imports = {"lib"};
+        { Graph& m = add_macro(s, "hi", {in}, {then}); const int p = print_node(m, "own"); m.link(1, "In", p, "In"); m.link(p, "Then", 2, "Then"); }
+        { Graph& g = s.graphs[0]; const int ev = node(g, "event.begin_play"), a = node(g, "macro.use", "hello"), b = node(g, "macro.use", "hi"), c = node(g, "event.call", "greet"); chain(g, {ev, a, b, c}); }
+        check(f.build("user") && f.run() == "lib,own,base", "macros come from libraries and parents, and each script uses its own: " + f.error + f.host.joined());
+    }
+}
+
+void test_interfaces() {
+    std::printf("-- interfaces\n");
+    Files f;
+    // What it promises: a function with a struct in it, and an event.
+    Script& door = f.add("scripts/Door.lgraph");
+    door.is_interface = true;
+    door.enums.push_back(EnumDef{"State", {"Shut", "Open"}});
+    door.structs.push_back(StructDef{"Key", {Param{"name", kString, Value::string("none")}, Param{"state", Type(Kind::Enum, false, 1), Value::enumeration(1, 0)}}});
+    const Type key(Kind::Struct, false, 1);
+    {
+        Graph& fn = door.add_graph(GraphKind::Function, "open");
+        fn.inputs = {Param{"key", key, Value::default_of(key)}}; fn.outputs = {Param{"ok", kBool, Value::boolean(false)}};
+        const int en = node(fn, "fn.entry"), p = print_node(fn, "it does not open"), ret = node(fn, "fn.return");
+        chain(fn, {en, p, ret});
+        const int ev = node(door.graphs[0], "event.custom", "knock");
+        door.graphs[0].find(ev)->params = {Param{"times", kInt, Value::integer(0)}};
+    }
+    // One that keeps it all (its own types are numbered differently), one that leaves a function out.
+    Script& gate = f.add("gate");
+    gate.enums.push_back(EnumDef{"Colour", {"Red", "Green"}});
+    gate.structs.push_back(StructDef{"Size", {Param{"w", kFloat, Value::number(1)}}});
+    gate.interfaces = {"scripts/Door.lgraph"};
+    const std::vector<Promise> all = promises_of(door);
+    std::string why;
+    check(all.size() == 2 && kept(gate, door, all[0], why) == Kept::Missing, "what an interface promises, and that a script does not have it");
+    for (const Promise& p : all) keep(gate, door, p);
+    check(kept(gate, door, all[0], why) == Kept::Yes && kept(gate, door, all[1], why) == Kept::Yes && gate.structs.size() == 2 && gate.structs[1].name == "Key" &&
+              gate.structs[1].fields[1].type == Type(Kind::Enum, false, 2), "it can be given to the script, types and all: " + why);
+    {
+        Graph& fn = *gate.find_graph("open");
+        const int br = node(fn, "struct.break"), p = print_node(fn), q = print_node(fn);
+        fn.find(br)->targ = Type(Kind::Struct, false, 2);
+        fn.links.clear();
+        chain(fn, {1, p, q, 2}); fn.link(1, "key", br, "Struct"); fn.link(br, "name", p, "Text"); fn.link(br, "state", q, "Text"); lit(fn, 2, "ok", Value::boolean(true));
+    }
+    Script& wall = f.add("wall");
+    wall.interfaces = {"scripts/Door.lgraph"};
+    Script& plain = f.add("plain");
+
+    // Whoever calls: with pins from the interface.
+    Script& who = f.add("who");
+    Graph&  g = who.graphs[0];
+    const int ev = node(g, "event.custom", "go"), call = node(g, "fn.call_remote", "open"), p = print_node(g), has = node(g, "interface.implements"), q = print_node(g);
+    g.find(ev)->params = {Param{"at", kEntity, {}}};
+    g.find(call)->iface = "scripts/Door.lgraph";
+    const ScriptLoader load = [&](const std::string& n, Script& o) { const auto it = f.files.find(n); if (it == f.files.end()) return false; o = it->second; return true; };
+    check(refresh_interface_pins(who, load) && g.find(call)->params.size() == 1 && g.find(call)->results.size() == 1 && who.structs.size() == 1 && !refresh_interface_pins(who, load),
+          "a call takes its pins from the interface");
+    const int mk = node(g, "struct.make"); g.find(mk)->targ = Type(Kind::Struct, false, 1);
+    lit(g, mk, "name", Value::string("gold")); lit(g, mk, "state", Value::enumeration(1, 1));
+    lit(g, has, "Interface", Value::string("door"));
+    chain(g, {ev, call, p, q}); g.link(ev, "at", call, "Target"); g.link(mk, "Struct", call, "key"); g.link(call, "ok", p, "Text");
+    g.link(ev, "at", has, "Entity"); g.link(has, "Result", q, "Text");
+    const int all_ev = node(g, "event.custom", "all"), objs = node(g, "interface.objects"), each = node(g, "flow.for_each"), each_p = print_node(g);
+    lit(g, objs, "Interface", Value::string("Door"));
+    g.link(all_ev, "Then", each, "In"); g.link(objs, "Objects", each, "Array"); g.link(each, "Loop Body", each_p, "In"); g.link(each, "Element", each_p, "Text");
+
+    World w;
+    std::string err;
+    const auto place = [&](const char* name) {
+        Linked l;
+        w.add();
+        if (!link(w.reg, f.files[name], load, l, &err)) return false;
+        w.units.back()->script = l.script;
+        return true;
+    };
+    const bool ok = place("who") && place("gate") && place("wall") && place("plain") && w.build();
+    for (const auto& m : w.msgs) if (m.error) err += m.text + "; ";
+    check(ok, "scripts with interfaces link and compile: " + err);
+    if (!ok) return;
+    const auto go = [&](uint32_t at) { const Value a = Value::entity(at); return w.fire(1, "go", &a, 1); };
+    check(go(2) == "gold,Open,true,true", "the function of whoever promises it runs; a struct arrives with its members although each script numbers its types itself: " + w.joined());
+    check(go(3) == "it does not open,false,true", "for a function the script does not have, the interface's own stands in: " + w.joined());
+    check(go(4) == "false,false" && go(99) == "false,false", "an object that does not promise it gives the defaults: " + w.joined());
+    w.fire(1, "all");
+    check(w.out.size() == 2, "every object with the interface is found: " + w.joined());
+
+    // The interface changes: callers follow, and a script that does not match any more is told so.
+    Graph& open = *f.files["scripts/Door.lgraph"].find_graph("open");
+    open.inputs[0].name = "with"; open.inputs.push_back(Param{"force", kFloat, Value::number(0)});
+    check(kept(gate, f.files["scripts/Door.lgraph"], promises_of(f.files["scripts/Door.lgraph"])[1], why) == Kept::Different && why.find("force") != std::string::npos, "what is different is said: " + why);
+    Linked l;
+    check(link(w.reg, who, load, l, &err) && l.script.graphs[0].find(call)->params.size() == 2, "a caller has the new pins at once");
+    Program prog; std::vector<CompileMessage> msgs;
+    check(compile(w.reg, l.script, prog, msgs), "and its wires stay on a pin that only got another name");
+    Script again;
+    check(from_text(to_text(who), again) && again.graphs[0].find(call)->iface == "scripts/Door.lgraph" && from_text(to_text(f.files["scripts/Door.lgraph"]), again) && again.is_interface &&
+              from_text(to_text(gate), again) && again.interfaces.size() == 1, "interfaces survive the file");
+    (void)plain;
+}
+
 void test_speed() {
     std::printf("-- speed (informational)\n");
     Rig r; Graph& g = r.events();
@@ -1271,6 +1734,10 @@ int main() {
     test_text();
     test_editing();
     test_debugger();
+    test_tools();
+    test_collections();
+    test_macros();
+    test_interfaces();
     test_speed();
     if (g_fail) {
         std::printf("vscript_check: %d FAILED, %d passed\n", g_fail, g_pass);

@@ -535,6 +535,9 @@ public:
     /// it then has the numbers it had.
     static uint32_t NextId() { return next_id_; }
     static void SetNextId(uint32_t id) { next_id_ = id; }
+    /// The numbers for the objects made next, in this order; then NextId goes on. For a scene that is
+    /// loaded to be played back: its objects have the numbers they had.
+    static void PlanIds(std::vector<uint32_t> ids) { planned_ids_.assign(ids.rbegin(), ids.rend()); }
 
 protected:
     void RefreshActive();
@@ -544,6 +547,13 @@ protected:
     std::string tag_;
     uint32_t id_ = 0;
     static uint32_t next_id_;
+    static std::vector<uint32_t> planned_ids_;      // the next one is at the end
+    static uint32_t TakeId() {
+        if (planned_ids_.empty()) return next_id_++;
+        const uint32_t id = planned_ids_.back();
+        planned_ids_.pop_back();
+        return id;
+    }
     
     // Hierarchy. The parent holds its children. They do not hold it: until 0.9.49 they
     // did, and a scene's objects that hang on each other were never freed.

@@ -324,9 +324,14 @@ bool VulkanMotionPass::run(VulkanDevice* device, VkCommandBuffer cmd, const Dept
             if (with != last_pipeline) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, last_pipeline = with);
             if (d.mesh != last_mesh) {
                 last_mesh = d.mesh;
-                const VkDeviceSize from = 0;
-                d.mesh->bind_shape(cmd);
-                if (pose) vkCmdBindVertexBuffers(cmd, 1, 1, &pose, &from);
+                if (pose) {      // both poses with the step that is in the pipeline: bind_shape sets one
+                    const VkBuffer     now_and_before[2] = {d.mesh->get_vertex_buffer(), pose};
+                    const VkDeviceSize from[2]{};
+                    vkCmdBindVertexBuffers(cmd, 0, 2, now_and_before, from);
+                    vkCmdBindIndexBuffer(cmd, d.mesh->get_index_buffer(), 0, d.mesh->index_type());
+                } else {
+                    d.mesh->bind_shape(cmd);
+                }
             }
             push.mvp         = seen * d.model;
             push.model       = d.model;

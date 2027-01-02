@@ -449,6 +449,21 @@ void flush_logs() {
     if (auto l = spdlog::default_logger()) l->flush();
 }
 
+// What goes with the report (CrashConfig::take_along): its copy, or nothing.
+std::string copy_beside(const std::string& report) {
+    if (!g_config.take_along) return {};
+    try {
+        namespace fs = std::filesystem;
+        const std::string from = g_config.take_along();
+        if (from.empty()) return {};
+        const fs::path file(std::u8string(from.begin(), from.end()));
+        fs::path to(report);
+        to.replace_extension(file.extension());
+        std::error_code ec;
+        return fs::copy_file(file, to, fs::copy_options::overwrite_existing, ec) && !ec ? to.string() : std::string();
+    } catch (...) { return {}; }
+}
+
 // The terminal path shared by every handler: guard re-entrancy, build the
 // report, flush, optionally show a dialog, and return the report path.
 std::string handle_fatal(const std::string& reason, void* ep) {
@@ -458,12 +473,14 @@ std::string handle_fatal(const std::string& reason, void* ep) {
     flush_logs();
     const std::string path = do_write_report(reason, ep);
     flush_logs();
+    const std::string beside = path.empty() ? std::string() : copy_beside(path);
     (void)more;
 #if defined(_WIN32)
     if (g_config.show_dialog) {
         std::string msg = g_config.app_name + " crashed.\n\n" + reason + "\n\n";
         msg += path.empty() ? "Could not write a crash report."
                             : ("A crash report was saved to:\n" + path);
+        if (!beside.empty()) msg += "\n\nA recording of the game up to here is beside it. Send both.";
         if (more != nullptr && *more != '\0') msg += std::string("\n\n") + more;
         MessageBoxA(nullptr, msg.c_str(), (g_config.app_name + " — crash").c_str(),
                     MB_OK | MB_ICONERROR | MB_TOPMOST);
@@ -766,6 +783,7 @@ void install_crash_handler(const CrashConfig& cfg) {
     if (!g_config.report_dir.empty()) {
         keep_newest(g_config.report_dir, "crash_report_", ".txt", 50);
         keep_newest(g_config.report_dir, "hang_report_", ".txt", 50);
+        keep_newest(g_config.report_dir, "crash_report_", ".play", 10);      // (take_along: with the whole scene in it)
         // Up to v0.9.51 each had a memory dump of 8 MB and more beside it, and all of them stayed.
         keep_newest(g_config.report_dir, "crash_", ".dmp", 0);
         keep_newest(g_config.report_dir, "hang_", ".dmp", 0);

@@ -135,7 +135,7 @@ std::vector<ScriptParam> scan_logic_graph(const std::string& path) {
     vs::Script               own;
     const bool               have = read(path, own);
     vs::Script               script = own;
-    if (have && (!own.parent.empty() || !own.imports.empty())) {
+    if (have && (!own.parent.empty() || !own.imports.empty() || !own.interfaces.empty())) {
         static const vs::Registry* reg = [] {
             auto* r = new vs::Registry();
             vs::register_standard_library(*r);

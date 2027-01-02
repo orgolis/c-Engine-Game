@@ -38,7 +38,10 @@ Pin make_pin(std::string name, Type type, bool input, Value def = Value()) {
 }
 
 void add_params(Shape& s, const std::vector<Param>& params, bool input) {
-    for (const Param& p : params) s.pins.push_back(make_pin(p.name, p.type, input, p.def));
+    for (const Param& p : params) {
+        s.pins.push_back(make_pin(p.name, p.type, input, p.def));
+        s.pins.back().wildcard = p.type.is_any();      // (only a macro has such)
+    }
 }
 
 /// The Custom Event node called `name`, in any event graph of the script.
@@ -133,11 +136,20 @@ bool shape_of(const Registry& reg, const Script& script, const Graph& graph, con
             break;
         }
         case Builtin::FnEntry:
+            if (graph.kind == GraphKind::Macro) {
+                add_params(out, graph.inputs, false);
+                out.pure = std::none_of(graph.inputs.begin(), graph.inputs.end(), [](const Param& p) { return p.type.is_exec(); });
+                break;
+            }
             if (graph.kind != GraphKind::Function) return fail(error, "a function entry outside a function");
             if (!graph.pure) out.pins.push_back(make_pin("Then", kExec, false));
             add_params(out, graph.inputs, false);
             break;
         case Builtin::FnReturn:
+            if (graph.kind == GraphKind::Macro) {
+                add_params(out, graph.outputs, true);
+                break;
+            }
             if (graph.kind != GraphKind::Function) return fail(error, "a return node outside a function");
             if (!graph.pure) out.pins.push_back(make_pin("In", kExec, true));
             add_params(out, graph.outputs, true);
@@ -150,6 +162,14 @@ bool shape_of(const Registry& reg, const Script& script, const Graph& graph, con
             add_params(out, f->inputs, true);
             if (!f->pure) out.pins.push_back(make_pin("Then", kExec, false));
             add_params(out, f->outputs, false);
+            break;
+        }
+        case Builtin::MacroUse: {
+            const Graph* m = script.find_macro(node.name);
+            if (!m) return fail(error, "no macro named '" + node.name + "'");
+            add_params(out, m->inputs, true);
+            add_params(out, m->outputs, false);
+            out.pure = std::none_of(out.pins.begin(), out.pins.end(), [](const Pin& p) { return p.type.is_exec(); });
             break;
         }
         case Builtin::CustomEvent:
@@ -227,7 +247,7 @@ bool shape_of(const Registry& reg, const Script& script, const Graph& graph, con
     // Wildcards take the node's resolved type; instance literals override defaults.
     for (Pin& p : out.pins) {
         if (p.wildcard && !node.targ.is_none()) {
-            p.type = p.type.array ? node.targ.element().as_array() : node.targ;
+            p.type = filled(p.type, node.targ);
             if (p.input) p.def = Value::default_of(p.type);
         }
         if (p.input && !p.type.is_exec()) {

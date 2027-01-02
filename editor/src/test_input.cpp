@@ -65,7 +65,9 @@ void PressTestKeys(EditorState& st, GLFWwindow* window, int frame) {
         } else if (what.starts_with("Run:")) {
             if (!st.commands.run_by_title(what.substr(4))) spdlog::error("[test] no command is called '{}'", what.substr(4));
         } else if (what.starts_with("Open:")) {
-            OpenScene(st, what.substr(5));
+            const std::string path = what.substr(5);
+            if (path.ends_with(".scene")) OpenScene(st, path);
+            else if (!OpenDocument(st, path, path)) spdlog::error("[test] '{}' opens in no window", path);
         } else if (what == "Close") {
             glfwSetWindowShouldClose(window, GLFW_TRUE);
         } else if (what == "Change") {

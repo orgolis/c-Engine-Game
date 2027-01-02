@@ -51,11 +51,35 @@ double VM::last_run(const Instance& inst, int graph, int node) const {
 const Value* VM::frame_register(const Instance& inst, int fn, int reg) const {
     if (reg < 0 || !inst.program) return nullptr;
     if (fn == 0) return reg < static_cast<int>(inst.frame.size()) ? &inst.frame[static_cast<size_t>(reg)] : nullptr;
-    if (!paused_ || frames_.empty()) return nullptr;
-    const Frame& f = frames_.back();
-    if (f.inst != &inst || f.fn != fn) return nullptr;
-    const FnInfo& info = inst.program->fns[static_cast<size_t>(fn)];
-    return reg < static_cast<int>(info.proto.size()) ? &f.regs[reg] : nullptr;
+    if (!paused_) return nullptr;
+    for (size_t i = frames_.size(); i-- > 0;)
+        if (frames_[i].inst == &inst && frames_[i].fn == fn) return call_register(static_cast<int>(frames_.size() - 1 - i), reg);
+    return nullptr;
+}
+
+std::vector<VM::Call> VM::calls() const {
+    std::vector<Call> out;
+    if (!paused_) return out;
+    for (size_t i = frames_.size(); i-- > 0;) {
+        const Frame& f = frames_[i];
+        Call         c{f.inst, f.fn, {}, static_cast<int>(frames_.size() - 1 - i)};
+        if (i + 1 == frames_.size()) c.at = paused_at();
+        else if (f.pc > 0) c.at = f.inst->program->where[static_cast<size_t>(f.pc - 1)];   // it has gone past the call already
+        out.push_back(c);
+        // In a macro: where it is used, and so on outwards.
+        while (c.at.use != 0) {
+            c.at = f.inst->program->uses[static_cast<size_t>(c.at.use - 1)];
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+const Value* VM::call_register(int depth, int reg) const {
+    if (!paused_ || depth < 0 || reg < 0 || static_cast<size_t>(depth) >= frames_.size()) return nullptr;
+    const Frame&  f = frames_[frames_.size() - 1 - static_cast<size_t>(depth)];
+    const FnInfo& fn = f.inst->program->fns[static_cast<size_t>(f.fn)];
+    return reg < static_cast<int>(fn.proto.size()) ? &f.regs[reg] : nullptr;
 }
 
 void VM::abort() {
@@ -82,15 +106,70 @@ const Value* VM::paused_register(int reg) const {
     return reg < static_cast<int>(fn.proto.size()) ? &f.regs[reg] : nullptr;
 }
 
+namespace {
+
+/// A value of one script for another one. Each numbers its enums and structs by itself: what goes
+/// by the same name means the same, and a struct's members are matched by name. False when the
+/// other has no such type, or the value cannot be converted; `out` is then a default.
+bool carry(const Program& from, const Program& to, const Value& v, Type want, Value& out, int depth = 0) {
+    const auto own = [](Type t) { return t.kind == Kind::Enum || t.kind == Kind::Struct; };
+    if (&from == &to || !own(v.type) || v.type.sub == 0) return convert(v, want, out);
+    const bool   is_enum = v.type.kind == Kind::Enum;
+    const size_t a = v.type.sub - 1u, b = want.sub - 1u;
+    if (!own(want)) {
+        // To text: the choice's name. Else the number it is.
+        if (is_enum && want == kString && !v.type.array && a < from.enums.size() && v.as_int() >= 0 && static_cast<size_t>(v.as_int()) < from.enums[a].size()) {
+            out = Value::string(from.enums[a][static_cast<size_t>(v.as_int())]);
+            return true;
+        }
+        return convert(v, want, out);
+    }
+    out = Value::default_of(want);
+    const auto& names_a = is_enum ? from.enum_names : from.struct_names;
+    const auto& names_b = is_enum ? to.enum_names : to.struct_names;
+    if (v.type.kind != want.kind || v.type.array != want.array || v.type.form != want.form || want.sub == 0 || depth > 16 ||
+        a >= names_a.size() || b >= names_b.size() || names_a[a] != names_b[b])
+        return false;
+    if (v.type.array) {
+        const auto& items = v.items();
+        for (size_t i = 0; i < items.size(); ++i) {
+            Value one;
+            carry(from, to, items[i], want.element(), one, depth + 1);
+            if (v.type.is_map()) out.put(v.keys()[i], std::move(one));
+            else if (v.type.is_set()) out.put(one);
+            else out.items().push_back(std::move(one));
+        }
+        return true;
+    }
+    if (is_enum) {
+        const auto &x = from.enums[a], &y = to.enums[b];
+        const size_t i = static_cast<size_t>(v.as_int());
+        const auto   at = i < x.size() ? std::find(y.begin(), y.end(), x[i]) : y.end();
+        out.u.i = at == y.end() ? v.as_int() : at - y.begin();
+        return true;
+    }
+    const auto &x = from.structs[a], &y = to.structs[b];
+    auto&       fields = out.fields();
+    fields.resize(y.size());
+    for (size_t i = 0; i < y.size(); ++i) {
+        fields[i] = Value::default_of(y[i].type);
+        for (size_t k = 0; k < x.size() && k < v.fields().size(); ++k)
+            if (x[k].name == y[i].name) carry(from, to, v.fields()[k], y[i].type, fields[i], depth + 1);
+    }
+    return true;
+}
+
+}  // namespace
+
 /// Copy arguments into an event's parameter registers, converted to the
 /// parameter types. An argument that cannot be converted leaves the
 /// parameter at its default, so a mismatched sender cannot put a value of
 /// the wrong type on a pin.
-void VM::store_event_args(Instance& inst, const EventInfo& ev, const Value* args, int nargs) {
+void VM::store_event_args(Instance& inst, const EventInfo& ev, const Value* args, int nargs, const Program* from) {
     for (size_t i = 0; i < ev.param_regs.size(); ++i) {
         Value& dst = inst.frame[static_cast<size_t>(ev.param_regs[i])];
         const Type want = i < ev.param_types.size() ? ev.param_types[i] : dst.type;
-        if (static_cast<int>(i) < nargs && args) convert(args[i], want, dst);
+        if (static_cast<int>(i) < nargs && args) carry(from ? *from : *inst.program, *inst.program, args[i], want, dst);
         else dst = Value::default_of(want);
     }
 }
@@ -144,7 +223,8 @@ void VM::pop_frame() {
                     f.ret_to[i] = src;
                 } else {   // the caller's register already holds a default of the type it declared
                     Value conv;
-                    if (convert(src, f.ret_to[i].type, conv)) f.ret_to[i] = std::move(conv);
+                    const Program& to = frames_.empty() ? *f.inst->program : *frames_.back().inst->program;
+                    if (carry(*f.inst->program, to, src, f.ret_to[i].type, conv)) f.ret_to[i] = std::move(conv);
                 }
             }
         }
@@ -486,7 +566,7 @@ void VM::run() {
                     fail("the call chain is too deep (a dispatcher whose listener calls it again without end?)");
                     return;
                 }
-                for (const auto& [l, ev] : listeners) store_event_args(*l, *ev, R + in.b, in.d);
+                for (const auto& [l, ev] : listeners) store_event_args(*l, *ev, R + in.b, in.d, &p);
                 // Pushed last to first, so they run in the order they bound.
                 for (size_t i = listeners.size(); i-- > 0;) push_event_frame(*listeners[i].first, listeners[i].second->entry, false);
                 break;
@@ -502,7 +582,7 @@ void VM::run() {
                 std::vector<Value> args(static_cast<size_t>(info.nparams));
                 for (int i = 0; i < info.nparams; ++i) {
                     const Value& proto = info.proto[static_cast<size_t>(i)];
-                    if (i < nargs) convert(R[in.b + 1 + i], proto.type, args[static_cast<size_t>(i)]);
+                    if (i < nargs) carry(p, *other->program, R[in.b + 1 + i], proto.type, args[static_cast<size_t>(i)]);
                     else args[static_cast<size_t>(i)] = proto;
                 }
                 if (!push_function_frame(*other, fn, args.data(), info.nparams, R + in.c, false)) return;
@@ -540,6 +620,12 @@ void VM::run() {
                 break;
             }
             case OP_ALEN: R[in.a] = Value::integer(static_cast<int64_t>(R[in.b].items().size())); break;
+            case OP_AKEY: {
+                const auto&   keys = R[in.b].keys();
+                const int64_t i = R[in.c].u.i;
+                R[in.a] = i >= 0 && i < static_cast<int64_t>(keys.size()) ? keys[static_cast<size_t>(i)] : Value::default_of(R[in.b].type.key());
+                break;
+            }
             case OP_AGET: {
                 const auto&   items = R[in.b].items();
                 const int64_t i = R[in.c].u.i;
@@ -620,7 +706,7 @@ void VM::run() {
                 const int e = other->program->find_event(p.consts[static_cast<size_t>(in.a)].str());
                 if (e < 0) break;
                 const EventInfo& ev = other->program->events[static_cast<size_t>(e)];
-                store_event_args(*other, ev, R + in.b, in.d);
+                store_event_args(*other, ev, R + in.b, in.d, &p);
                 if (static_cast<int>(frames_.size()) >= max_call_depth) {
                     fail("the call chain is too deep (scripts sending events to each other without end?)");
                     return;
@@ -633,7 +719,7 @@ void VM::run() {
                 Instance*  other = host_ ? host_->find_instance(R[in.b].u.entity) : nullptr;
                 Value*     v = other ? other->variable(p.consts[static_cast<size_t>(in.c)].str()) : nullptr;
                 Value      out;
-                if (v) convert(*v, want, out);
+                if (v) carry(*other->program, p, *v, want, out);
                 else out = Value::default_of(want);
                 R[in.a] = std::move(out);
                 break;
@@ -643,7 +729,7 @@ void VM::run() {
                 Value*    v = other ? other->variable(p.consts[static_cast<size_t>(in.c)].str()) : nullptr;
                 if (!v) break;
                 Value conv;
-                if (convert(R[in.b], v->type, conv)) *v = clone(conv);
+                if (carry(p, *other->program, R[in.b], v->type, conv)) *v = clone(conv);
                 break;
             }
             default: fail("internal: unknown instruction"); return;

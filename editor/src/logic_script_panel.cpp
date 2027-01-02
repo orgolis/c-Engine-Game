@@ -2,10 +2,14 @@
 
 #include "logic_debug.h"
 #include "logic_nodes.h"
+#include "logic_script_interfaces.h"
+#include "logic_script_tools.h"
 #include "object_properties.h"
 #include "node_canvas.h"   // CanvasView: the pan/zoom arithmetic
 #include "save_files.h"
 
+#include "vscript/collapse.h"
+#include "vscript/find.h"
 #include "vscript/io.h"
 #include "vscript/link.h"
 #include "vscript/program.h"
@@ -70,6 +74,7 @@ struct PanelState {
     std::set<std::pair<int, int>> bps;
     uint32_t     debug_entity = 0;      // the object whose run is shown while the game plays
     int          want_center = 0;       // a node to bring to the middle of the canvas
+    int          looks_at = -1;         // the graph `view` was set for: another one is shown from its top left corner
     // The running game as this script sees it, refreshed every frame.
     LogicDebugger* dbg = nullptr;       // set while an object is running this file
     bool         stopped_here = false;  // ... and that object is stopped at a breakpoint in it
@@ -87,6 +92,12 @@ struct PanelState {
     std::string  last_snapshot;
     std::string  status;
     int          uid = 0;         // names this script's tab for ImGui
+    LogicToolsState tools;        // Find and Watch, under the graph
+    bool         ask_collapse = false;      // "Collapse to a function" was chosen
+    bool         collapse_macro = false;    // ... or "to a macro"
+    std::string  show_def, show_name;       // a call or macro that was double-clicked: its graph is to be shown
+    char         collapse_name[64] = {};
+    std::string  collapse_why;    // why it did not work
 
     PanelState() {
         static int next_uid = 1;
@@ -152,14 +163,17 @@ struct PanelState {
     bool        link_ok = false;
     const Script& whole() const { return link_ok ? linked.script : script; }
 
+    ScriptLoader loader() const {
+        return [this](const std::string& named, Script& out) {
+            const std::string at = resolve_logic_script(named, path);
+            return !at.empty() && read_logic_script(at, out, nullptr);
+        };
+    }
     void recompile() {
         Program p;
         messages.clear();
         std::string why;
-        const ScriptLoader load = [this](const std::string& named, Script& out) {
-            const std::string at = resolve_logic_script(named, path);
-            return !at.empty() && read_logic_script(at, out, nullptr);
-        };
+        const ScriptLoader load = loader();
         link_ok = link(reg, script, load, linked, &why);
         if (!link_ok) {
             compiled_ok = false;
@@ -170,6 +184,7 @@ struct PanelState {
     }
     /// Call after any edit: records an undo step and recompiles.
     void changed() {
+        refresh_interface_pins(script, loader());
         const std::string now = to_text(script);
         if (now == last_snapshot) return;
         undo.push_back(last_snapshot);
@@ -187,6 +202,24 @@ struct PanelState {
             dirty = true;
             recompile();
         }
+    }
+    /// The selected nodes become a function or macro called `collapse_name`; false, with the reason in
+    /// `collapse_why`, when that is not possible.
+    bool collapse() {
+        const auto count = [this] { return std::count_if(messages.begin(), messages.end(), [](const CompileMessage& m) { return m.error; }); };
+        const auto      before = count();
+        const Collapsed c = (collapse_macro ? collapse_to_macro : collapse_to_function)(reg, whole(), script, graph, sel, collapse_name);
+        collapse_why = c.why;
+        if (!c.why.empty()) return false;
+        changed();
+        if (count() > before) {
+            for (const CompileMessage& m : messages) if (m.error) { collapse_why = m.text; break; }
+            do_undo();
+            redo.clear();
+            return false;
+        }
+        select_only(c.call);
+        return true;
     }
     void do_undo() {
         if (undo.empty()) return;
@@ -215,8 +248,10 @@ struct PanelState {
             return false;
         }
         script = std::move(s);
+        looks_at = -1;
         if (script.graphs.empty()) script.add_graph(GraphKind::Event, "EventGraph");
         path = p;
+        refresh_interface_pins(script, loader());      // an interface may have changed since
         graph = 0;
         clear_selection();
         undo.clear();
@@ -242,6 +277,7 @@ struct PanelState {
         }
         dirty = false;
         status = "saved " + path;
+        project_interfaces(true);      // this may be one, or not be one any more
         push_breakpoints();   // the file may have just got its name
         return true;
     }
@@ -319,19 +355,6 @@ void close_doc(int index) {
     d.select = d.active;
 }
 
-/// The project's logic scripts, for the Open list.
-std::vector<std::string> find_logic_scripts() {
-    std::vector<std::string> out;
-    std::error_code          ec;
-    std::filesystem::recursive_directory_iterator it("assets", std::filesystem::directory_options::skip_permission_denied, ec), end;
-    for (; !ec && it != end && out.size() < 500; it.increment(ec)) {
-        if (!it->is_regular_file(ec)) continue;
-        if (it->path().extension() == ".lgraph") out.push_back(it->path().generic_string());
-    }
-    std::sort(out.begin(), out.end());
-    return out;
-}
-
 /// The script whose enums and structs the type lists and the literal editors
 /// offer: the one being drawn. Set at the top of each frame's draw.
 const Script* g_types = nullptr;
@@ -393,7 +416,8 @@ std::string node_title(const NodeDef& d, const Node& n) {
         case Builtin::VarSet: return "Set " + n.name;
         case Builtin::LocalGet: return "Get local " + n.name;
         case Builtin::LocalSet: return "Set local " + n.name;
-        case Builtin::FnCall: return friendly_name(n.name);
+        case Builtin::FnCall:
+        case Builtin::MacroUse: return friendly_name(n.name);
         case Builtin::CustomEvent: return "Event " + n.name;
         case Builtin::CallEvent: return "Call " + friendly_name(n.name);
         case Builtin::Timeline: return n.name.empty() ? d.title : d.title + " (" + n.name + ")";
@@ -434,8 +458,10 @@ const Type  kTypes[] = {kBool, kInt, kFloat, kString, kVec2, kVec3, kVec4, kQuat
 
 /// A combo to pick a type (scalar or array): the built-in types, then the
 /// script's own enums and structs. Returns true when it changed.
-bool type_combo(const char* label, Type& t) {
+/// `macro`: for a pin of a macro, which can also be one for flow, or of any type.
+bool type_combo(const char* label, Type& t, bool macro = false) {
     std::vector<std::pair<std::string, Type>> all;
+    if (macro) all = {{"flow", kExec}, {"any type", kAny}};
     for (int i = 0; i < IM_ARRAYSIZE(kTypes); ++i) all.emplace_back(kTypeNames[i], kTypes[i]);
     if (g_types) {
         for (size_t i = 0; i < g_types->enums.size(); ++i)
@@ -444,7 +470,7 @@ bool type_combo(const char* label, Type& t) {
             all.emplace_back("struct " + g_types->structs[i].name, Type(Kind::Struct, false, static_cast<uint16_t>(i + 1)));
     }
     bool changed = false;
-    int  cur = 2;
+    int  cur = macro ? 4 : 2;
     for (int i = 0; i < static_cast<int>(all.size()); ++i)
         if (all[static_cast<size_t>(i)].second.kind == t.kind && all[static_cast<size_t>(i)].second.sub == t.sub) cur = i;
     ImGui::SetNextItemWidth(110.0f);
@@ -452,17 +478,35 @@ bool type_combo(const char* label, Type& t) {
         for (int i = 0; i < static_cast<int>(all.size()); ++i)
             if (ImGui::Selectable(all[static_cast<size_t>(i)].first.c_str(), i == cur)) {
                 const Type pick = all[static_cast<size_t>(i)].second;
-                t = Type(pick.kind, t.array, pick.sub);
+                t = pick.is_exec() ? pick : Type(pick.kind, t.array, pick.sub, t.form);
                 changed = true;
             }
         ImGui::EndCombo();
     }
+    if (t.is_exec()) return changed;
     ImGui::SameLine();
-    bool arr = t.array;
+    // One of it, or a collection of several.
+    static const struct { const char* name; const char* tip; bool many; Form form; } kHow[] = {
+        {"one", "One value", false, Form::List},
+        {"array", "Several, in the order they were added", true, Form::List},
+        {"set", "Several, each only once", true, Form::Set},
+        {"map by text", "Each under a name: map[\"iron\"]", true, Form::MapString},
+        {"map by number", "Each under a whole number", true, Form::MapInt},
+        {"map by object", "Each under an object of the scene", true, Form::MapEntity},
+    };
+    int how = 0;
+    for (int i = 0; i < IM_ARRAYSIZE(kHow); ++i) if (kHow[i].many == t.array && kHow[i].form == t.form) how = i;
     ImGui::PushID(label);
-    if (ImGui::Checkbox("array", &arr)) {
-        t.array = arr;
-        changed = true;
+    ImGui::SetNextItemWidth(96.0f);
+    if (ImGui::BeginCombo("##how", kHow[how].name)) {
+        for (int i = 0; i < IM_ARRAYSIZE(kHow); ++i) {
+            if (ImGui::Selectable(kHow[i].name, i == how)) {
+                t = Type(t.kind, kHow[i].many, t.sub, kHow[i].form);
+                changed = true;
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", kHow[i].tip);
+        }
+        ImGui::EndCombo();
     }
     ImGui::PopID();
     return changed;
@@ -527,10 +571,103 @@ bool value_editor(const char* id, Type type, Value& v, float width) {
     return changed;
 }
 
+/// A default of any type: a value in one line, or a struct's members and a collection's entries
+/// one below the other.
+bool default_editor(const char* id, Type type, Value& v, float width, int depth = 0) {
+    const StructDef* sd = !type.array && g_types ? g_types->struct_of(type) : nullptr;
+    if (!type.array && !sd) return value_editor(id, type, v, width);
+    if (v.type != type) v = Value::default_of(type);
+    if (depth > 6) return false;
+    v = clone(v);               // (a copy of a value shares what is inside it)
+    bool changed = false;
+    ImGui::PushID(id);
+    const std::string head = sd ? sd->name : std::to_string(v.items().size()) + (v.items().size() == 1 ? " entry" : " entries");
+    if (ImGui::TreeNodeEx("##parts", ImGuiTreeNodeFlags_SpanAvailWidth, "%s", head.c_str())) {
+        if (sd) {
+            // What was not filled in shows, and is, what the definition gives it.
+            auto& fields = v.fields();
+            for (size_t i = 0; i < sd->fields.size(); ++i) {
+                const Param& f = sd->fields[i];
+                Value now = i < fields.size() && fields[i].type == f.type ? fields[i] : f.def;
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(f.name.c_str());
+                ImGui::SameLine(90.0f + ImGui::GetTreeNodeToLabelSpacing());
+                if (default_editor(f.name.c_str(), f.type, now, width, depth + 1)) {
+                    for (size_t k = fields.size(); k < sd->fields.size(); ++k) fields.push_back(sd->fields[k].def);
+                    fields[i] = std::move(now);
+                    changed = true;
+                }
+            }
+        } else {
+            static std::string s_key;       // the key that is being typed
+            static ImGuiID     s_key_of = 0;
+            Value gone, renamed;
+            int   gone_at = -1;
+            for (size_t i = 0; i < v.items().size(); ++i) {
+                ImGui::PushID(static_cast<int>(i));
+                if (type.is_map()) {
+                    const std::string old = literal_text(v.keys()[i]);
+                    char              kb[128];
+                    const ImGuiID     me = ImGui::GetID("##key");
+                    std::snprintf(kb, sizeof kb, "%s", s_key_of == me ? s_key.c_str() : old.c_str());
+                    ImGui::SetNextItemWidth(80.0f);
+                    if (ImGui::InputText("##key", kb, sizeof kb)) { s_key = kb; s_key_of = me; }
+                    if (ImGui::IsItemDeactivated() && s_key_of == me) {
+                        Value to;
+                        if (s_key != old && parse_literal(type.key(), s_key, to) && v.find(to) < 0) { gone = v.keys()[i]; renamed = to; gone_at = static_cast<int>(i); }
+                        s_key_of = 0;
+                    }
+                    ImGui::SameLine();
+                }
+                Value now = v.items()[i];
+                if (default_editor("##item", type.element(), now, width, depth + 1)) {
+                    if (type.is_set()) {
+                        if (v.find(now) < 0) { v.take(v.items()[i]); v.put(now); changed = true; ImGui::PopID(); break; }
+                    } else {
+                        v.items()[i] = now;
+                        changed = true;
+                    }
+                }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("x")) { gone_at = static_cast<int>(i); if (type.is_map()) gone = v.keys()[i]; }
+                ImGui::PopID();
+            }
+            if (gone_at >= 0) {
+                const Value kept = v.items()[static_cast<size_t>(gone_at)];
+                if (type.is_list()) v.items().erase(v.items().begin() + gone_at);
+                else v.take(type.is_map() ? gone : kept);
+                if (!renamed.type.is_none()) v.put(renamed, kept);
+                changed = true;
+            }
+            if (type.element().kind == Kind::Entity || (type.is_map() && type.key().kind == Kind::Entity)) ImGui::TextDisabled("objects are put in while the game runs");
+            else if (ImGui::SmallButton("+ entry")) {
+                // A new key, or a thing that is not in the set yet.
+                const Type of = type.is_map() ? type.key() : type.element();
+                Value      fresh = Value::default_of(type.element()), key = Value::default_of(of);
+                for (int n = 1; !type.is_list() && v.find(key) >= 0 && n < 10000; ++n) {
+                    if (of.kind == Kind::String) key = Value::string("new" + std::to_string(n));
+                    else if (of.kind == Kind::Int) key = Value::integer(n);
+                    else if (of.kind == Kind::Float) key = Value::number(n);
+                    else if (of.kind == Kind::Enum) key = Value::enumeration(of.sub, n);
+                    else break;
+                }
+                if (type.is_list()) v.items().push_back(fresh), changed = true;
+                else if (v.put(key, fresh)) changed = true;
+            }
+        }
+        ImGui::TreePop();
+    }
+    ImGui::PopID();
+    return changed;
+}
+
 bool pins_compatible(const Pin& out, const Pin& in) {
     if (out.type.is_exec() != in.type.is_exec()) return false;
     if (out.type.is_exec()) return true;
-    if (out.type.is_any() || in.type.is_any()) return true;
+    Type t;
+    if (in.type.is_any() && !out.type.is_any()) return node_type_from(in.type, out.type, t);
+    if (out.type.is_any() && !in.type.is_any()) return node_type_from(out.type, in.type, t);
+    if (out.type.is_any()) return true;
     return can_convert(out.type, in.type);
 }
 
@@ -556,8 +693,8 @@ void connect(PanelState& st, Graph& g, PinRef a, PinRef b) {
                       g.links.end());
     } else {
         g.unlink_input(in.node, ip.name);
-        if (ip.type.is_any() && !op.type.is_any()) in_n->targ = ip.type.array ? op.type.element() : op.type;
-        if (op.type.is_any() && !ip.type.is_any()) on->targ = op.type.array ? ip.type.element() : ip.type;
+        if (ip.type.is_any() && !op.type.is_any()) node_type_from(ip.type, op.type, in_n->targ);
+        if (op.type.is_any() && !ip.type.is_any()) node_type_from(op.type, ip.type, on->targ);
     }
     g.link(out.node, op.name, in.node, ip.name);
     st.changed();
@@ -568,6 +705,7 @@ void connect(PanelState& st, Graph& g, PinRef a, PinRef b) {
 struct PaletteEntry {
     std::string label, category, def, name;
     Type        targ{};   // the type a new node of this entry starts with
+    std::string iface{};  // the interface its pins are from
 };
 
 std::vector<PaletteEntry> palette_entries(PanelState& st, const Graph& g) {
@@ -583,11 +721,13 @@ std::vector<PaletteEntry> palette_entries(PanelState& st, const Graph& g) {
         out.push_back({"Set local " + v.name, "Variables", "local.set", v.name});
     }
     for (const Graph& f : all.graphs) {
-        if (f.kind != GraphKind::Function) continue;
-        const bool parents = f.name.rfind(up, 0) == 0;   // the version this script replaced
-        (void)parents;
-        out.push_back({"Call " + friendly_name(f.name), "Functions", "fn.call", f.name});
+        if (f.kind == GraphKind::Function) out.push_back({"Call " + friendly_name(f.name), "Functions", "fn.call", f.name});
+        if (f.kind == GraphKind::Macro && f.name != g.name) out.push_back({friendly_name(f.name), "Macros", "macro.use", f.name});
     }
+    // What the project's interfaces offer: to be called on any object that has it.
+    for (const ProjectInterface& i : project_interfaces())
+        for (const Promise& p : i.promises)
+            out.push_back({(p.event ? "Send " : "Call ") + p.name + " of an object", "Interface " + i.name, p.event ? "event.send" : "fn.call_remote", p.name, {}, i.path});
     for (const Graph& eg : all.graphs)
         if (eg.kind == GraphKind::Event)
             for (const Node& n : eg.nodes)
@@ -612,10 +752,16 @@ std::vector<PaletteEntry> palette_entries(PanelState& st, const Graph& g) {
     for (const auto& d : st.reg.all()) {
         switch (d->builtin) {
             case Builtin::VarGet: case Builtin::VarSet: case Builtin::LocalGet: case Builtin::LocalSet:
-            case Builtin::FnCall: case Builtin::CallEvent: case Builtin::DispatchCall:
+            case Builtin::FnCall: case Builtin::MacroUse: case Builtin::CallEvent: case Builtin::DispatchCall:
             case Builtin::SwitchEnum: case Builtin::StructMake: case Builtin::StructBreak: case Builtin::StructSet:
                 continue;   // offered per variable / function / dispatcher / type above
             case Builtin::FnEntry: case Builtin::FnReturn:
+                // (A macro has one of each: offered when it was deleted.)
+                if (g.kind == GraphKind::Macro) {
+                    if (std::none_of(g.nodes.begin(), g.nodes.end(), [&](const Node& n) { return n.def == d->id; }))
+                        out.push_back({d->builtin == Builtin::FnEntry ? "Inputs" : "Outputs", "Macros", d->id, ""});
+                    continue;
+                }
                 if (g.kind != GraphKind::Function) continue;
                 break;
             case Builtin::Event: case Builtin::CustomEvent:
@@ -630,7 +776,7 @@ std::vector<PaletteEntry> palette_entries(PanelState& st, const Graph& g) {
 
 /// A list of named, typed values: a custom event's parameters, what a node
 /// sends, what a call expects back, a dispatcher's parameters.
-void edit_param_list(PanelState& st, std::vector<Param>& list, int id_base, const char* add_label, const char* prefix) {
+void edit_param_list(PanelState& st, std::vector<Param>& list, int id_base, const char* add_label, const char* prefix, bool defaults = false) {
     int rm = -1;
     for (int i = 0; i < static_cast<int>(list.size()); ++i) {
         Param& p = list[static_cast<size_t>(i)];
@@ -643,6 +789,7 @@ void edit_param_list(PanelState& st, std::vector<Param>& list, int id_base, cons
         if (type_combo("##t", p.type)) { p.def = Value::default_of(p.type); st.changed(); }
         ImGui::SameLine();
         if (ImGui::SmallButton("x")) rm = i;
+        if (defaults && default_editor("##default", p.type, p.def, 160.0f)) st.changed();
         ImGui::PopID();
     }
     if (rm >= 0) { list.erase(list.begin() + rm); st.changed(); }
@@ -660,7 +807,7 @@ void draw_side_panel(PanelState& st) {
     for (int i = 0; i < static_cast<int>(st.script.graphs.size()); ++i) {
         Graph& g = st.script.graphs[static_cast<size_t>(i)];
         ImGui::PushID(i);
-        const std::string label = (g.kind == GraphKind::Function ? "f  " : "ev ") + g.name;
+        const std::string label = (g.kind == GraphKind::Function ? "f  " : g.kind == GraphKind::Macro ? "m  " : "ev ") + g.name;
         if (ImGui::Selectable(label.c_str(), st.graph == i)) {
             st.graph = i;
             st.clear_selection();
@@ -678,6 +825,22 @@ void draw_side_panel(PanelState& st) {
         st.changed();
     }
     ImGui::SameLine();
+    if (ImGui::SmallButton("+ Macro")) {
+        int n = 1;
+        std::string name;
+        do name = "Macro" + std::to_string(n++); while (st.script.find_graph(name));
+        Graph& m = st.script.add_graph(GraphKind::Macro, name);
+        m.inputs = {Param{"In", kExec, Value::default_of(kExec)}};
+        m.outputs = {Param{"Then", kExec, Value::default_of(kExec)}};
+        m.add("fn.entry", 60.0f, 80.0f);
+        m.add("fn.return", 420.0f, 80.0f);
+        st.graph = static_cast<int>(st.script.graphs.size()) - 1;
+        st.changed();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Nodes under one name, put in wherever it is used. Unlike a function it can have\n"
+                          "several flow pins in and out, and what is in it can wait.");
+    ImGui::SameLine();
     if (ImGui::SmallButton("+ Event Graph")) {
         int n = 2;
         std::string name;
@@ -689,7 +852,7 @@ void draw_side_panel(PanelState& st) {
 
     Graph* g = st.cur();
     if (g) {
-        ImGui::SeparatorText(g->kind == GraphKind::Function ? "Function" : "Graph");
+        ImGui::SeparatorText(g->kind == GraphKind::Function ? "Function" : g->kind == GraphKind::Macro ? "Macro" : "Graph");
         char nb[96];
         std::snprintf(nb, sizeof nb, "%s", g->name.c_str());
         ImGui::SetNextItemWidth(-1.0f);
@@ -698,13 +861,14 @@ void draw_side_panel(PanelState& st) {
             // Calls refer to a function by name: keep them pointing at it.
             for (Graph& og : st.script.graphs)
                 for (Node& n : og.nodes)
-                    if (n.def == "fn.call" && n.name == g->name) n.name = nb;
+                    if (n.def == (g->kind == GraphKind::Macro ? "macro.use" : "fn.call") && n.name == g->name) n.name = nb;
             g->name = nb;
             st.changed();
         }
-        if (g->kind == GraphKind::Function) {
-            if (ImGui::Checkbox("Pure (no flow pins)", &g->pure)) st.changed();
-            auto params = [&](const char* title, std::vector<Param>& ps, const char* prefix) {
+        if (g->kind != GraphKind::Event) {
+            const bool macro = g->kind == GraphKind::Macro;
+            if (!macro && ImGui::Checkbox("Pure (no flow pins)", &g->pure)) st.changed();
+            auto params = [&](const char* title, std::vector<Param>& ps, const char* prefix, bool input) {
                 ImGui::TextUnformatted(title);
                 int remove = -1;
                 for (int i = 0; i < static_cast<int>(ps.size()); ++i) {
@@ -714,9 +878,10 @@ void draw_side_panel(PanelState& st) {
                     char pb[64];
                     std::snprintf(pb, sizeof pb, "%s", p.name.c_str());
                     ImGui::SetNextItemWidth(90.0f);
-                    if (ImGui::InputText("##n", pb, sizeof pb) && pb[0]) { p.name = pb; st.changed(); }
+                    // Its pins go by that name: the wires on them move along.
+                    if (ImGui::InputText("##n", pb, sizeof pb) && rename_param(st.reg, st.script, st.graph, input, p.name, pb)) st.changed();
                     ImGui::SameLine();
-                    if (type_combo("##t", p.type)) { p.def = Value::default_of(p.type); st.changed(); }
+                    if (type_combo("##t", p.type, macro)) { p.def = Value::default_of(p.type); st.changed(); }
                     ImGui::SameLine();
                     if (ImGui::SmallButton("x")) remove = i;
                     ImGui::PopID();
@@ -725,13 +890,53 @@ void draw_side_panel(PanelState& st) {
                 if (remove >= 0) { ps.erase(ps.begin() + remove); st.changed(); }
                 ImGui::PushID(title);
                 if (ImGui::SmallButton("+ add")) {
-                    ps.push_back(Param{prefix + std::to_string(ps.size()), kFloat, Value::number(0.0)});
+                    std::string name;
+                    for (size_t k = ps.size();; ++k) {
+                        name = prefix + std::to_string(k);
+                        if (std::none_of(ps.begin(), ps.end(), [&](const Param& q) { return q.name == name; })) break;
+                    }
+                    ps.push_back(Param{name, kFloat, Value::number(0.0)});
                     st.changed();
                 }
                 ImGui::PopID();
             };
-            params("Inputs", g->inputs, "in");
-            params("Outputs", g->outputs, "out");
+            params("Inputs", g->inputs, "in", true);
+            params("Outputs", g->outputs, "out", false);
+
+            // Its own variables: there while it runs, and seen by no other graph.
+            ImGui::TextUnformatted("Local variables");
+            int gone = -1;
+            for (int i = 0; i < static_cast<int>(g->locals.size()); ++i) {
+                Variable& v = g->locals[static_cast<size_t>(i)];
+                ImGui::PushID(6000 + i);
+                char vb[64];
+                std::snprintf(vb, sizeof vb, "%s", v.name.c_str());
+                ImGui::SetNextItemWidth(90.0f);
+                if (ImGui::InputText("##n", vb, sizeof vb) && vb[0] && !g->find_local(vb)) {
+                    for (Node& n : g->nodes) if ((n.def == "local.get" || n.def == "local.set") && n.name == v.name) n.name = vb;
+                    v.name = vb;
+                    st.changed();
+                }
+                ImGui::SameLine();
+                if (type_combo("##t", v.type)) { v.def = Value::default_of(v.type); st.changed(); }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("x")) gone = i;
+                if (default_editor("def", v.type, v.def, 160.0f)) st.changed();
+                ImGui::PopID();
+            }
+            if (gone >= 0) { g->locals.erase(g->locals.begin() + gone); st.changed(); }
+            if (ImGui::SmallButton("+ local variable")) {
+                int         n = 1;
+                std::string name;
+                do name = "Local" + std::to_string(n++); while (g->find_local(name));
+                Variable v;
+                v.name = name;
+                v.type = kFloat;
+                v.def  = Value::number(0.0);
+                g->locals.push_back(std::move(v));
+                st.changed();
+            }
+            if (ImGui::SmallButton("Find uses")) st.tools.find_uses_of(macro ? NameOf::Macro : NameOf::Function, g->name);
         }
         if (st.script.graphs.size() > 1 && ImGui::SmallButton("Delete this graph")) {
             st.script.graphs.erase(st.script.graphs.begin() + st.graph);
@@ -792,6 +997,28 @@ void draw_side_panel(PanelState& st) {
         }
     }
 
+    ImGui::SeparatorText("Interfaces");
+    {
+        const InterfaceWish w = draw_interfaces(st.script, st.whole(), st.path, [&](const std::string& fn) {
+            const auto& all = st.whole().graphs;
+            for (size_t i = 0; st.link_ok && i < all.size(); ++i)
+                if (all[i].kind == GraphKind::Function && all[i].name == fn) {
+                    const std::string& from = st.linked.origins[i].file;
+                    return std::find(st.script.interfaces.begin(), st.script.interfaces.end(), from) != st.script.interfaces.end();
+                }
+            return false;
+        });
+        if (w.show_graph >= 0) {
+            st.graph = w.show_graph;
+            st.clear_selection();
+        }
+        if (w.changed) {
+            st.changed();
+            g = st.cur();
+        }
+        if (!w.open.empty()) open_doc(w.open);
+    }
+
     ImGui::SeparatorText("Variables");
     // What the parent declares is here to be seen, and is changed in the parent.
     for (const Variable& iv : st.whole().variables) {
@@ -821,9 +1048,12 @@ void draw_side_panel(PanelState& st) {
             st.changed();
         }
         ImGui::SameLine();
+        if (ImGui::SmallButton("uses")) st.tools.find_uses_of(NameOf::Variable, v.name);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Every node that reads or sets it");
+        ImGui::SameLine();
         if (ImGui::SmallButton("x")) remove = i;
         if (type_combo("##t", v.type)) { v.def = Value::default_of(v.type); st.changed(); }
-        if (value_editor("def", v.type, v.def, 160.0f)) st.changed();
+        if (default_editor("def", v.type, v.def, 160.0f)) st.changed();
         if (st.dbg) {
             std::string live;
             if (st.dbg->variable_text(st.debug_entity, v.name, live)) ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f), "now: %s", live.c_str());
@@ -962,7 +1192,16 @@ void draw_side_panel(PanelState& st) {
                 ImGui::EndDisabled();
                 if (in_use && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("something is still of this type");
             }
-            edit_param_list(st, sd.fields, 7100 + i * 40, "+ member", "member");
+            const size_t members = sd.fields.size();
+            const std::vector<Param> had = sd.fields;
+            edit_param_list(st, sd.fields, 7100 + i * 40, "+ member", "member", true);
+            if (sd.fields.size() < members) {        // one was taken out: out of every value of this struct as well
+                size_t at = 0;
+                while (at < sd.fields.size() && sd.fields[at].name == had[at].name) ++at;
+                drop_member(st.script, Type(Kind::Struct, false, static_cast<uint16_t>(i + 1)), at);
+                st.last_snapshot = to_text(st.script);      // (one step back takes both back)
+                st.recompile();
+            }
             ImGui::Separator();
             ImGui::PopID();
         }
@@ -1073,10 +1312,14 @@ void draw_side_panel(PanelState& st) {
         if (d && d->builtin == Builtin::SendEvent) {
             char eb[64];
             std::snprintf(eb, sizeof eb, "%s", sel->name.c_str());
-            if (ImGui::InputText("event", eb, sizeof eb)) sel->name = eb;
+            if (sel->iface.empty() && ImGui::InputText("event", eb, sizeof eb)) sel->name = eb;
             if (ImGui::IsItemDeactivatedAfterEdit()) st.changed();
-            ImGui::TextDisabled("what it sends (same order as the event's parameters)");
-            edit_params(st, *sel);
+            bool taken = false;
+            if (draw_interface_of_node(*sel, taken)) st.changed();
+            if (!taken) {
+                ImGui::TextDisabled("what it sends (same order as the event's parameters)");
+                edit_params(st, *sel);
+            }
             // Fill the list in from a custom event of this script with that name.
             for (const Graph& og : st.script.graphs)
                 for (const Node& n : og.nodes)
@@ -1129,12 +1372,16 @@ void draw_side_panel(PanelState& st) {
         if (d && d->builtin == Builtin::RemoteCall) {
             char eb[64];
             std::snprintf(eb, sizeof eb, "%s", sel->name.c_str());
-            if (ImGui::InputText("function", eb, sizeof eb)) sel->name = eb;
+            if (sel->iface.empty() && ImGui::InputText("function", eb, sizeof eb)) sel->name = eb;
             if (ImGui::IsItemDeactivatedAfterEdit()) st.changed();
-            ImGui::TextDisabled("what it hands over");
-            edit_params(st, *sel);
-            ImGui::TextDisabled("what it expects back");
-            edit_param_list(st, sel->results, 2400, "+ result", "r");
+            bool taken = false;
+            if (draw_interface_of_node(*sel, taken)) st.changed();
+            if (!taken) {
+                ImGui::TextDisabled("what it hands over");
+                edit_params(st, *sel);
+                ImGui::TextDisabled("what it expects back");
+                edit_param_list(st, sel->results, 2400, "+ result", "r");
+            }
         }
         if (d && d->builtin == Builtin::Timeline) {
             static const char* const kCurves[] = {"linear", "ease in", "ease out", "ease in out"};
@@ -1205,6 +1452,20 @@ void draw_canvas(PanelState& st) {
     ImGui::BeginChild("##canvas", size, false, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoMove);
     ImDrawList*  dl = ImGui::GetWindowDrawList();
     const ImGuiIO& io = ImGui::GetIO();
+    if (st.looks_at != st.graph) {
+        st.looks_at = st.graph;
+        float left = 0.0f, top = 0.0f;
+        bool  any = false;
+        auto corner = [&](float x, float y) {
+            left = any ? std::min(left, x) : x;
+            top  = any ? std::min(top, y) : y;
+            any  = true;
+        };
+        for (const Node& n : g.nodes) corner(n.x, n.y);
+        for (const CommentBox& b : g.boxes) corner(b.x, b.y);
+        st.view.pan_x = 40.0f - left;
+        st.view.pan_y = 40.0f - top;
+    }
     const float  z = st.view.zoom;
     dl->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), IM_COL32(28, 28, 32, 255));
     const float grid = 32.0f * z;
@@ -1273,7 +1534,9 @@ void draw_canvas(PanelState& st) {
         const bool ok = shape_of(st.reg, st.whole(), g, n, sh, &why);
         const NodeDef* def = st.reg.find(n.def);
         const bool knot = ok && def && def->builtin == Builtin::Reroute;   // drawn as a knot on the wire
-        const std::string title = ok && def ? node_title(*def, n) : ("? " + n.def);
+        std::string title = ok && def ? node_title(*def, n) : ("? " + n.def);
+        if (def && g.kind == GraphKind::Macro && (def->builtin == Builtin::FnEntry || def->builtin == Builtin::FnReturn))
+            title = def->builtin == Builtin::FnEntry ? "Inputs" : "Outputs";
         std::vector<int> ins, outs;
         if (ok)
             for (int i = 0; i < static_cast<int>(sh.pins.size()); ++i) (sh.pins[static_cast<size_t>(i)].input ? ins : outs).push_back(i);
@@ -1579,6 +1842,8 @@ void draw_canvas(PanelState& st) {
             if (additive) st.toggle(hover_node);
             else if (!st.is_selected(hover_node)) st.select_only(hover_node);
             else { st.selected = hover_node; st.sel_box = 0; }   // keeps the group, for dragging it
+            if (const Node* n = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) ? g.find(hover_node) : nullptr; n && (n->def == "fn.call" || n->def == "macro.use"))
+                st.show_def = n->def, st.show_name = n->name;
             st.drag = Drag::Nodes;
             st.drag_moved = false;
             st.press_additive = additive;
@@ -1748,7 +2013,24 @@ void draw_canvas(PanelState& st) {
             st.changed();
         }
         if (ImGui::MenuItem("Comment box around", "C")) add_comment(st.palette_x, st.palette_y);
+        if (ImGui::MenuItem("Collapse to a function...")) st.ask_collapse = true, st.collapse_macro = false;
+        if (ImGui::MenuItem("Collapse to a macro...")) st.ask_collapse = true, st.collapse_macro = true;
         ImGui::Separator();
+        if (const Node* n = g.find(st.selected)) {
+            const NodeDef* d = st.reg.find(n->def);
+            const Builtin  b = d ? d->builtin : Builtin::None;
+            const int      of = b == Builtin::VarGet || b == Builtin::VarSet ? static_cast<int>(NameOf::Variable)
+                                : b == Builtin::FnCall || b == Builtin::RemoteCall ? static_cast<int>(NameOf::Function)
+                                : b == Builtin::MacroUse ? static_cast<int>(NameOf::Macro)
+                                : b == Builtin::CustomEvent || b == Builtin::CallEvent || b == Builtin::SendEvent ? static_cast<int>(NameOf::Event)
+                                : b == Builtin::DispatchCall || b == Builtin::DispatchBind || b == Builtin::DispatchUnbind ? static_cast<int>(NameOf::Dispatcher) : -1;
+            if ((b == Builtin::FnCall || b == Builtin::MacroUse) && ImGui::MenuItem("Open it", "double-click")) st.show_def = n->def, st.show_name = n->name;
+            if (of >= 0 && !n->name.empty() && ImGui::MenuItem(("Find uses of " + n->name).c_str())) st.tools.find_uses_of(static_cast<NameOf>(of), n->name);
+        }
+        if (ImGui::MenuItem("Watch its values")) {
+            for (const int id : st.sel) st.tools.nodes.push_back({st.graph, id});
+            st.tools.open = true, st.tools.show = 1;
+        }
         if (ImGui::MenuItem("Toggle breakpoint", "F9")) toggle_breakpoints();
         ImGui::EndPopup();
     }
@@ -1781,6 +2063,7 @@ void draw_canvas(PanelState& st) {
             ImGui::Separator();
         }
         std::string last_cat;
+        if (ImGui::IsWindowAppearing()) project_interfaces(true);
         std::vector<PaletteEntry> entries = palette_entries(st, g);
         std::stable_sort(entries.begin(), entries.end(), [](const PaletteEntry& a, const PaletteEntry& b) { return a.category < b.category; });
         for (const PaletteEntry& e : entries) {
@@ -1789,6 +2072,7 @@ void draw_canvas(PanelState& st) {
             probe.def = e.def;
             probe.name = e.name;
             probe.targ = e.targ;
+            probe.iface = e.iface;
             Shape ps;
             int   match = -1;
             if (filter_pin) {
@@ -1809,6 +2093,7 @@ void draw_canvas(PanelState& st) {
                 Node& nn = g.add(e.def, st.palette_x, st.palette_y);
                 nn.name = e.name;
                 nn.targ = e.targ;
+                nn.iface = e.iface;
                 if (e.def == "event.custom") nn.name = "MyEvent" + std::to_string(nn.id);
                 if (e.def == "flow.switch_int") nn.cases = {"0", "1"};
                 if (e.def == "flow.switch_string") nn.cases = {"a", "b"};
@@ -1883,6 +2168,24 @@ std::vector<UnsavedWork> unsaved_logic_scripts() {
     return out;
 }
 
+namespace {
+/// The graph of a call or macro that was double-clicked: in this script, or in the file it is from.
+void show_called(PanelState& st) {
+    const std::string name = std::exchange(st.show_name, {});
+    const GraphKind   kind = st.show_def == "macro.use" ? GraphKind::Macro : GraphKind::Function;
+    const auto&       all  = st.whole().graphs;
+    for (size_t i = 0; i < all.size(); ++i) {
+        if (all[i].kind != kind || all[i].name != name) continue;
+        const GraphOrigin from = st.link_ok && i < st.linked.origins.size() ? st.linked.origins[i] : GraphOrigin{{}, static_cast<int>(i)};
+        const std::string at = from.file.empty() ? std::string() : resolve_logic_script(from.file, st.path);
+        PanelState&       in = at.empty() ? st : open_doc(at);
+        if (from.graph >= 0 && from.graph < static_cast<int>(in.script.graphs.size())) in.graph = from.graph;
+        in.clear_selection();
+        return;
+    }
+}
+}  // namespace
+
 void draw_logic_script_panel(bool* open) {
     Docs& d = docs();
     ImGui::SetNextWindowSize(ImVec2(1100.0f, 680.0f), ImGuiCond_FirstUseEver);
@@ -1903,6 +2206,7 @@ void draw_logic_script_panel(bool* open) {
         ps.select_only(stop_node);
         ps.want_center = stop_node;
         ps.debug_entity = stop_at.entity;
+        ps.tools.open = true, ps.tools.show = 1, ps.tools.call = 0;      // the calls that led here
     }
     s_shown_stop = stopped;
 
@@ -2012,6 +2316,15 @@ void draw_logic_script_panel(bool* open) {
     ImGui::SameLine();
     if (ImGui::Button("Redo") || (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y) && !ImGui::IsAnyItemActive())) st.do_redo();
     ImGui::SameLine();
+    if (ImGui::Button("Find") || (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F))) {
+        st.tools.use_of.clear();
+        st.tools.open = true, st.tools.show = 0, st.tools.focus = true;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Find in this script, or in all of the project's (Ctrl+F)");
+    ImGui::SameLine();
+    if (ImGui::Button("Watch")) st.tools.open = true, st.tools.show = 1, st.tools.focus = true;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Values while the game plays, and the calls that led to a breakpoint");
+    ImGui::SameLine();
     int errors = 0;
     for (const CompileMessage& m : st.messages) errors += m.error ? 1 : 0;
     if (errors == 0) ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.5f, 1), "compiles");
@@ -2078,15 +2391,43 @@ void draw_logic_script_panel(bool* open) {
         }
     }
 
-    ImGui::BeginChild("##side", ImVec2(250.0f, 0.0f), true);
+    ImGui::BeginChild("##side", ImVec2(330.0f, 0.0f), true);
     draw_side_panel(st);
     ImGui::EndChild();
     ImGui::SameLine();
     ImGui::BeginGroup();
     const float msg_h = errors ? std::min(90.0f, 22.0f * static_cast<float>(errors) + 8.0f) : 0.0f;
-    ImGui::BeginChild("##graph", ImVec2(0.0f, -msg_h - (errors ? 4.0f : 0.0f)), false, ImGuiWindowFlags_NoScrollbar);
+    const float tools_h = st.tools.open ? std::clamp(ImGui::GetContentRegionAvail().y * 0.35f, 120.0f, 260.0f) : 0.0f;
+    ImGui::BeginChild("##graph", ImVec2(0.0f, -msg_h - (errors ? 4.0f : 0.0f) - (st.tools.open ? tools_h + 4.0f : 0.0f)), false, ImGuiWindowFlags_NoScrollbar);
     draw_canvas(st);
     ImGui::EndChild();
+    if (!st.show_name.empty()) show_called(st);
+    if (st.ask_collapse) {
+        st.ask_collapse = false;
+        st.collapse_why.clear();
+        std::snprintf(st.collapse_name, sizeof st.collapse_name, "%s", st.collapse_macro ? "NewMacro" : "NewFunction");
+        ImGui::OpenPopup("##collapse");
+    }
+    if (ImGui::BeginPopup("##collapse")) {
+        ImGui::TextUnformatted(st.collapse_macro ? "The selected nodes become a macro" : "The selected nodes become a function");
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        ImGui::SetNextItemWidth(260.0f);
+        const bool enter = ImGui::InputTextWithHint("##name", "its name", st.collapse_name, sizeof st.collapse_name, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+        ImGui::SameLine();
+        if ((ImGui::Button("Make it") || enter) && st.collapse_name[0] && st.collapse()) ImGui::CloseCurrentPopup();
+        if (!st.collapse_why.empty()) {
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 360.0f);
+            ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.45f, 1.0f), "Not possible: %s.", st.collapse_why.c_str());
+            ImGui::PopTextWrapPos();
+        }
+        ImGui::EndPopup();
+    }
+    LogicPlace place;
+    if (st.tools.open) {
+        ImGui::BeginChild("##tools", ImVec2(0.0f, tools_h), true);
+        draw_logic_tools(st.tools, LogicToolsView{st.reg, st.script, st.whole(), st.path, st.path.empty() ? std::string() : st.file_key(), st.dbg, st.debug_entity, stopped}, place);
+        ImGui::EndChild();
+    }
     if (errors) {
         ImGui::BeginChild("##messages", ImVec2(0.0f, msg_h), true);
         for (const CompileMessage& m : st.messages) {
@@ -2101,11 +2442,7 @@ void draw_logic_script_panel(bool* open) {
             if (ImGui::Selectable((where + ": " + m.text).c_str()) && own) {
                 st.graph = m.graph;
                 st.select_only(m.node);
-                if (const Graph* g = st.cur())
-                    if (const Node* n = g->find(m.node)) {   // bring the node into view
-                        st.view.pan_x = 200.0f - n->x;
-                        st.view.pan_y = 150.0f - n->y;
-                    }
+                st.want_center = m.node;
             }
             ImGui::PopID();
         }
@@ -2116,6 +2453,32 @@ void draw_logic_script_panel(bool* open) {
     g_types = nullptr;
     g_reg = nullptr;
     ImGui::End();
+    if (place.go) {
+        PanelState& to = place.path.empty() ? st : open_doc(place.path);
+        if (place.graph >= 0 && place.graph < static_cast<int>(to.script.graphs.size())) {
+            to.graph = place.graph;
+            to.clear_selection();
+            if (place.node) to.select_only(place.node), to.want_center = place.node;
+            if (const CommentBox* b = place.box ? to.cur()->find_box(place.box) : nullptr) {
+                to.sel_box    = b->id;
+                to.view.pan_x = 200.0f - b->x;
+                to.view.pan_y = 150.0f - b->y;
+            }
+        }
+        if (place.entity) to.debug_entity = place.entity;
+        if (&to != &st) {       // the strip goes along
+            to.tools.open = true;
+            to.tools.show = place.entity ? 1 : 0;
+            to.tools.call = place.entity ? st.tools.call : 0;
+            if (!place.entity) {
+                std::snprintf(to.tools.words, sizeof to.tools.words, "%s", st.tools.words);
+                to.tools.use_of     = st.tools.use_of;
+                to.tools.use_kind   = st.tools.use_kind;
+                to.tools.everywhere = true;
+                to.tools.read_others = true;
+            }
+        }
+    }
 }
 
 }  // namespace schizo::editor

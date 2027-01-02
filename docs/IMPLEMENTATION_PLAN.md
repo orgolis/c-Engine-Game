@@ -15,7 +15,7 @@ kept their numbers. **NEW-17** to **NEW-20** turned up while 1f was built. **NEW
 100 s to load and more than 9 GB on the card. **NEW-38**, an AI assistant in the
 open editor, was put forward on 2026-12-26. **NEW-39** turned up while NEW-37 was measured,
 **NEW-40** and **NEW-41** while NEW-32 was. **NEW-42** and **NEW-43**, accounts and shared
-projects, were put forward on 2027-01-01. **NEW-44** is what was left of [DBG-1].
+projects, were put forward on 2027-01-01. **NEW-44** was what was left of [DBG-1].
 
 ## The order
 
@@ -269,9 +269,9 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 - [x] **96** · [EDI-9] · Extensions that add panels and more (M)
 - [x] **97** · [UI-6] · A designer for `.ui` files (M)
-- [ ] **98** · [LOG-3] · Better tools for finding mistakes in a graph (M)
-- [ ] **99** · [LOG-2] · Macros, interfaces, maps and sets, struct defaults (M)
-- [ ] NEW-44 · Jump back in a recording; crash reports with the last minutes (M)
+- [x] **98** · [LOG-3] · Better tools for finding mistakes in a graph (M)
+- [x] **99** · [LOG-2] · Macros, interfaces, maps and sets, struct defaults (M)
+- [x] NEW-44 · Jump back in a recording; crash reports with the last minutes (M)
 
 ### Step 8: Shipping
 
@@ -660,18 +660,6 @@ What daily work on a larger project needs. The three blocks do not depend on eac
 
 
 #### 7c. Tools inside the editor
-
-- **98 · [LOG-3]** (M) **Better tools for finding mistakes in a graph.** Find in graph, then
-  the call stack, then watch expressions, then collapsing to a function. *Proof:* each one
-  in the logic graph's check.
-- **99 · [LOG-2]** (M) **Macros, interfaces, maps and sets, struct defaults.** Maps and
-  struct defaults first. They touch the value types only (`vscript/value.h`), macros and
-  interfaces the compiler. *Proof:* the logic graph's check.
-- **NEW-44** (M) **Jump back in a recording; crash reports with the last minutes.** (1) A
-  state of the world every few seconds of a recording: a saved game plus what it leaves out.
-  (2) The window jumps to one of them, and the game goes on from there. (3) A crash report
-  takes the last minutes along, if the player agrees. *Proof:* from any state, the rest of a
-  ten-minute recording comes out the same.
 
 ### 8. Shipping
 

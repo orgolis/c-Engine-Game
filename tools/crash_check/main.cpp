@@ -52,6 +52,10 @@ static int child_crash(const std::string& type, const std::string& dir) {
     cc.report_dir  = dir;
     cc.show_dialog = false;   // headless — never pop a MessageBox
     cc.context_provider = [] { return std::string("test-context-marker\n"); };
+    if (type == "segv") {
+        std::ofstream(fs::path(dir) / "run.play") << "what was pressed";
+        cc.take_along = [dir] { return (fs::path(dir) / "run.play").string(); };
+    }
     gws::diag::init_logging(dir, "crash_check");
     gws::diag::install_crash_handler(cc);
     spdlog::info("crash_check child: about to crash via '{}'", type);
@@ -328,6 +332,8 @@ int main(int argc, char** argv) {
         }
         check(std::string("child '") + type + "' wrote a crash report", report);
         const std::string stem = report_file.stem().string();
+        if (std::string(type) == "segv")
+            check("  with the file that goes along, under its name", read_all(fs::path(report_file).replace_extension(".play")) == "what was pressed");
         check("  with its number in the name, so two that crash together write two",
               stem.size() > number.size() && stem.substr(stem.size() - number.size()) == number);
         const std::string text = read_all(report_file);

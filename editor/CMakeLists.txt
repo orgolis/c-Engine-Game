@@ -225,6 +225,8 @@ target_sources(editor
         src/project_launcher.cpp
         src/game_export.cpp
         src/logic_script_panel.cpp
+        src/logic_script_tools.cpp
+        src/logic_script_interfaces.cpp
         src/command_palette.cpp
         src/node_canvas.cpp
         src/anim_graph_panel.cpp

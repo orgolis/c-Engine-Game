@@ -51,6 +51,9 @@ struct CrashConfig {
     // go of what another process waits for. A program that has crashed can stay for a long
     // time, with its message box open. What this returns is added to the message. May be empty.
     std::function<const char*()> on_crash;
+    // Called once the report is written: a file that goes with it, in UTF-8, or nothing. A copy
+    // of it lies beside the report then, under the report's name. May be empty.
+    std::function<std::string()> take_along;
     // Called when a hang is detected, before the stacks are sampled: what the
     // app was doing in its own terms (the profiler's open zones, the last
     // events). Its text goes to the log at once and to the report. May be empty.

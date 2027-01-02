@@ -735,6 +735,7 @@ void EcsSceneBridge::update_gameplay(bool playing, bool paused, float dt) {
 
 void EcsSceneBridge::clear_play() {
     ecs::clear_gameplay_run(impl_->world, impl_->event_bus, impl_->timer_mgr, impl_->combat_accum);
+    ecs::ability_detail::ability_spread_state() = ecs::ability_detail::kAbilitySpreadStart;      // each Play scatters its shots the same way
 
     // Entities no object stands for. The flags' own is kept: the logic graph and a
     // saved game know it.
@@ -757,6 +758,15 @@ void EcsSceneBridge::clear_play() {
 
     if (reg.valid(impl_->world_flags_entity))
         if (auto* wf = impl_->world.try_get<ecs::WorldFlags>(impl_->world_flags_entity)) *wf = ecs::WorldFlags{};
+}
+
+void EcsSceneBridge::number_anew(const std::shared_ptr<schizo::scene::Scene>& scene) {
+    clear_play();
+    sync_and_run(nullptr);        // the components of the objects wait
+    impl_->world.clear();
+    impl_->world.registry().storage<ecs::Entity>().clear();     // from 0 on again
+    impl_->world_flags_entity = ecs::null_entity;
+    sync_and_run(scene);
 }
 
 ecs::GameplayEventBus& EcsSceneBridge::events() { return impl_->event_bus; }

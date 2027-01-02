@@ -176,7 +176,8 @@ High, Ultra), `render_scale` (50%, 67%, 75%, 100%), `hold_fps` (Off, 30, 60, 75,
 smaller while the graphics card is too slow for that many frames), `vsync` (On,
 Off -- on restart), `fov` (Camera, 70 .. 110), `mouse_sensitivity` (0.05 .. 10),
 `pad_sensitivity` (0.05 .. 10: how fast the right stick turns the view),
-`invert_y` (On, Off), `language` (the files in `texts/`, below), `fullscreen` (On, Off -- also F11 and, in a game, Alt+Enter).
+`invert_y` (On, Off), `language` (the files in `texts/`, below), `fullscreen` (On, Off -- also F11 and, in a game, Alt+Enter), `record_play` (On, Off: the player's games are written
+down, for a crash report; ask them first, [REPLAY.md](REPLAY.md)).
 Graphics settings in the editor are the machine's: the same as the editor's
 render settings; an exported game keeps its own per player
 (`games/<project>/render_settings.txt`, docs/EXPORTING_A_GAME.md). Next Setting Value steps through a setting's

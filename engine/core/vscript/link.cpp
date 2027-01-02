@@ -1,5 +1,7 @@
 #include "link.h"
 
+#include "interface.h"
+
 #include <algorithm>
 #include <cstdint>
 #include <utility>
@@ -46,13 +48,19 @@ bool fail(std::string* error, std::string text) {
     return false;
 }
 
-/// Rename a function everywhere a script calls it.
-void rename_function(Script& s, const std::string& from, const std::string& to) {
+/// Rename a function or macro everywhere a script uses it.
+void rename_function(Script& s, const std::string& from, const std::string& to, GraphKind kind = GraphKind::Function) {
     for (Graph& g : s.graphs) {
-        if (g.kind == GraphKind::Function && g.name == from) g.name = to;
+        if (g.kind == kind && g.name == from) g.name = to;
         for (Node& n : g.nodes)
-            if (n.def == "fn.call" && n.name == from) n.name = to;
+            if (n.def == (kind == GraphKind::Macro ? "macro.use" : "fn.call") && n.name == from) n.name = to;
     }
+}
+/// A parent's macro that the child has one of by the same name too. The parent goes on using its own.
+void push_down_macro(Script& s, const std::string& name) {
+    if (!s.find_macro(name)) return;
+    push_down_macro(s, parent_name(name));
+    rename_function(s, name, parent_name(name), GraphKind::Macro);
 }
 
 /// Rename a custom event and the nodes that call it.
@@ -92,23 +100,52 @@ void push_down_event(Script& s, const std::string& name) {
     rename_custom_event(s, name, parent_name(name));
 }
 
-/// Renumber the types of a script that is about to be added after `ne` enums
-/// and `ns` structs.
-void shift_types(Script& s, size_t ne, size_t ns) {
-    if (ne == 0 && ns == 0) return;
+/// Two types that mean the same: what they are called and consist of.
+bool same_enum(const EnumDef& a, const EnumDef& b) { return a.name == b.name && a.entries == b.entries; }
+bool same_struct(const StructDef& a, const StructDef& b) {
+    return a.name == b.name && std::equal(a.fields.begin(), a.fields.end(), b.fields.begin(), b.fields.end(), [](const Param& x, const Param& y) {
+        return x.name == y.name && x.type.kind == y.type.kind && x.type.array == y.type.array && x.type.form == y.type.form;
+    });
+}
+
+/// Add the types of `s` to those of `me`, and renumber everything in `s` to match.
+void join_types(Script& me, Script& s) {
+    std::vector<uint16_t> e(s.enums.size()), d(s.structs.size());
+    std::vector<size_t>   added;
+    const size_t          had_enums = me.enums.size(), had_structs = me.structs.size();
+    for (size_t i = 0; i < e.size(); ++i) {
+        size_t at = 0;
+        while (at < had_enums && !same_enum(me.enums[at], s.enums[i])) ++at;
+        if (at == had_enums) {
+            at = me.enums.size();
+            me.enums.push_back(s.enums[i]);
+        }
+        e[i] = static_cast<uint16_t>(at + 1);
+    }
+    for (size_t i = 0; i < d.size(); ++i) {
+        size_t at = 0;
+        while (at < had_structs && !same_struct(me.structs[at], s.structs[i])) ++at;
+        if (at == had_structs) {
+            at = me.structs.size();
+            me.structs.emplace_back();      // filled in below, once its members' types have their numbers
+            added.push_back(i);
+        }
+        d[i] = static_cast<uint16_t>(at + 1);
+    }
     for_each_type(s, [&](Type& t) {
         if (t.sub == 0) return;
-        if (t.kind == Kind::Enum) t.sub = static_cast<uint16_t>(t.sub + ne);
-        else if (t.kind == Kind::Struct) t.sub = static_cast<uint16_t>(t.sub + ns);
+        if (t.kind == Kind::Enum && t.sub <= e.size()) t.sub = e[t.sub - 1u];
+        else if (t.kind == Kind::Struct && t.sub <= d.size()) t.sub = d[t.sub - 1u];
     });
+    for (const size_t i : added) me.structs[d[i] - 1u] = s.structs[i];
 }
 
 void merge_parent(const Registry& reg, Linked& out, Linked parent, const std::string& file) {
     Script& me = out.script;
     Script& ps = parent.script;
-    shift_types(ps, me.enums.size(), me.structs.size());
-    me.enums.insert(me.enums.end(), ps.enums.begin(), ps.enums.end());
-    me.structs.insert(me.structs.end(), ps.structs.begin(), ps.structs.end());
+    join_types(me, ps);
+    for (const std::string& i : ps.interfaces)
+        if (std::find(me.interfaces.begin(), me.interfaces.end(), i) == me.interfaces.end()) me.interfaces.push_back(i);
 
     // Variables: the parent's first, in its order; one this script declares
     // again takes the parent's place (its own type and default).
@@ -127,6 +164,7 @@ void merge_parent(const Registry& reg, Linked& out, Linked parent, const std::st
     // What this script defines itself: those names are its own.
     std::vector<std::string> own_functions, own_events;
     for (const Graph& g : me.graphs) {
+        if (g.kind == GraphKind::Macro) push_down_macro(ps, g.name);
         if (g.kind == GraphKind::Function) own_functions.push_back(g.name);
         for (const Node& n : g.nodes) {
             const std::string k = event_key(reg, n);
@@ -183,12 +221,10 @@ void merge_parent(const Registry& reg, Linked& out, Linked parent, const std::st
 void merge_library(Linked& out, Linked lib, const std::string& file) {
     Script& me = out.script;
     Script& ls = lib.script;
-    shift_types(ls, me.enums.size(), me.structs.size());
-    me.enums.insert(me.enums.end(), ls.enums.begin(), ls.enums.end());
-    me.structs.insert(me.structs.end(), ls.structs.begin(), ls.structs.end());
+    join_types(me, ls);
     for (size_t i = 0; i < ls.graphs.size(); ++i) {
         const Graph& g = ls.graphs[i];
-        if (g.kind != GraphKind::Function || has_function(me, g.name)) continue;   // the script's own function of that name wins
+        if (g.kind == GraphKind::Event || me.find_of(g.kind, g.name)) continue;   // the script's own of that name wins
         me.graphs.push_back(g);
         GraphOrigin o = i < lib.origins.size() ? lib.origins[i] : GraphOrigin{};
         if (o.file.empty()) {
@@ -205,6 +241,7 @@ bool link_one(const Registry& reg, const Script& root, const ScriptLoader& load,
               std::string* error) {
     out = Linked{};
     out.script = root;
+    refresh_interface_pins(out.script, load);
     for (size_t i = 0; i < root.graphs.size(); ++i) out.origins.push_back(GraphOrigin{std::string(), static_cast<int>(i)});
 
     auto other = [&](const std::string& path, const char* what, Linked& into) {
@@ -221,12 +258,26 @@ bool link_one(const Registry& reg, const Script& root, const ScriptLoader& load,
         Linked p;
         if (!other(root.parent, "parent script", p)) return false;
         merge_parent(reg, out, std::move(p), root.parent);
+        // An interface made from another one: who promises it promises both.
+        if (root.is_interface) out.script.interfaces.push_back(root.parent);
     }
     for (const std::string& lib : root.imports) {
         if (lib.empty()) continue;
         Linked l;
         if (!other(lib, "library", l)) return false;
         merge_library(out, std::move(l), lib);
+    }
+    for (const std::string& file : root.interfaces) {
+        if (file.empty()) continue;
+        Linked i;
+        if (!other(file, "interface", i)) return false;
+        // What that one is made from is promised with it.
+        const auto promise = [&](const std::string& f) {
+            auto& all = out.script.interfaces;
+            if (!f.empty() && std::find(all.begin(), all.end(), f) == all.end()) all.push_back(f);
+        };
+        for (const std::string& f : i.script.interfaces) promise(f);
+        merge_library(out, std::move(i), file);
     }
     return true;
 }
@@ -248,6 +299,34 @@ void for_each_type(Script& s, const std::function<void(Type&)>& fn) {
             for (Param& p : n.params) retype(p, fn);
             for (Param& p : n.results) retype(p, fn);
             for (auto& d : n.defaults) retype(d.second, fn);
+        }
+    }
+}
+
+void retype_param(Param& p, const std::function<void(Type&)>& fn) { retype(p, fn); }
+
+void drop_member(Script& s, Type of, std::size_t at) {
+    const std::function<void(Value&)> in = [&](Value& v) {
+        if (v.type.array || v.type.kind == Kind::Struct) v = clone(v);      // (see retype)
+        if (v.type.array) {
+            for (Value& item : v.items()) in(item);
+        } else if (v.type.kind == Kind::Struct) {
+            if (v.type == of && at < v.fields().size()) v.fields().erase(v.fields().begin() + static_cast<std::ptrdiff_t>(at));
+            for (Value& f : v.fields()) in(f);
+        }
+    };
+    const auto all = [&](auto& list) { for (auto& one : list) in(one.def); };
+    for (StructDef& sd : s.structs) all(sd.fields);
+    all(s.variables);
+    for (Dispatcher& d : s.dispatchers) all(d.params);
+    for (Graph& g : s.graphs) {
+        all(g.inputs);
+        all(g.outputs);
+        all(g.locals);
+        for (Node& n : g.nodes) {
+            all(n.params);
+            all(n.results);
+            for (auto& d : n.defaults) in(d.second);
         }
     }
 }

@@ -74,6 +74,12 @@ public:
     // goes on to its next scene: its flags go along.
     void clear_play();
 
+    // The same, and every object's entity is made anew, numbered in the scene's order. Entities
+    // are used again in the order they were given back, and the systems go through them in that
+    // order: two characters who decide in turn would do so the other way round in the second
+    // Play of a program. A recording needs both to be the same.
+    void number_anew(const std::shared_ptr<schizo::scene::Scene>& scene);
+
     // The gameplay event bus + timer manager owned by this world (G0). Anything
     // can subscribe/publish events or schedule timers; both are ticked/flushed by
     // tick_gameplay each frame. Includers that use these also include

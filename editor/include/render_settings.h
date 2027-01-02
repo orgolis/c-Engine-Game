@@ -98,6 +98,9 @@ struct RenderSettings {
     int  autosave_minutes = 2;
     /// The editor draws less often while nobody works with it (editor_rest.h). In no preset.
     bool editor_rests = true;
+    /// Each Play is written down (play_record.h), for "once more" and for a crash report. In no
+    /// preset, and off until somebody wants it.
+    bool record_play = false;
     /// Whether an AI assistant may work in the editor (assistant_link.h): 0 it asks, 1 always,
     /// 2 never. In no preset.
     int  assistant = 0;
