@@ -60,6 +60,31 @@ B.
 
 A trace file is Chrome trace JSON and also opens in https://ui.perfetto.dev.
 
+## A program on another computer
+
+A dedicated server, or a game on a computer where it runs badly, can be looked at from your editor.
+
+1. Start it there with `--watch`: `dedicated_server --watch`, `"My Game.exe" --watch`. Its log says
+   `[watch] this program can be looked at from another computer: ... port 7788, code 493817`.
+   (`--watch 7900` takes another port, `--watch-code <code>` a code of your own: the
+   easier way with an exported game, which has no window for its log.)
+2. In your editor, **View > Tracking**, choose **another computer**, give its address and the code,
+   and press **Connect**.
+3. Everything in the window is then about that program: **Capture**, **Follow**, the timeline, the
+   costs, the issues, comparing. **Save** writes what you see to your own disk.
+
+Recording goes on with the connection and is as it was before when you leave. One editor can look at a time.
+
+A server shows each step as a frame: `server.tick`, in it `server.physics`, and `server.wait` until the next
+step is due. The counters `server.clients` and `server.entities` say how much there was to do.
+
+Without `--watch` no port is open. What goes through is what stands in a capture: zones, counters, and
+warnings from the log. It is **not encrypted**. Use it in your own network; over the internet, through a
+tunnel: `ssh -L 7788:localhost:7788 you@server`, then connect to `localhost`. Windows asks once whether the
+program may be reached from the network. Not shown from afar: **Lines**, and who holds the memory.
+
+The code is `engine/core/profiler/watch.h`, the check `watch_check`.
+
 ## The Performance window
 
 **View > Performance** shows what a frame costs right now. Its numbers are averages of

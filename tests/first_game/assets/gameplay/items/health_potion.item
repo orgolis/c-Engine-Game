@@ -1,0 +1,7 @@
+item health_potion
+  name Health Potion
+  kind consumable
+  max_stack 10
+  weight 0.2
+  on_use Health 40
+end

@@ -30,6 +30,10 @@
 #  include <dbghelp.h>
 #  include <tlhelp32.h>
 #else
+#  include "linux_stacks.h"
+#  include <fcntl.h>
+#  include <signal.h>
+#  include <sys/file.h>
 #  include <unistd.h>
 #endif
 
@@ -41,7 +45,7 @@ CrashConfig                                    g_config;
 std::atomic<bool>                              g_installed{false};
 // The program's base address as its file has it, read at the start: a crash is
 // no moment to go looking for files.
-uint64_t                                       g_exe_base = 0;
+[[maybe_unused]] uint64_t                      g_exe_base = 0;
 
 // Create a directory tree (all intermediate components), no-throw.
 void ensure_dir(const std::string& dir) {
@@ -151,7 +155,7 @@ void append_system_info(std::ostringstream& out) {
     // depending on whether the memory was ours.
     out << "mem: " << memory_summary() << "\n";
 #else
-    out << "os:  (non-Windows)\n";
+    out << linux_stacks::system();
 #endif
 }
 
@@ -394,7 +398,8 @@ void append_stack(std::ostringstream& out, CONTEXT ctx, const char* what,
 std::string other_threads(HANDLE but = nullptr);   // defined with the watchdog below
 #endif  // _WIN32
 
-// The single place a report is built + written. `ep` is non-null only for SEH.
+// The single place a report is built + written. `ep`: on Windows the exception's record
+// (only for SEH), on Linux the address the stack starts at (or null: here).
 std::string do_write_report(const std::string& reason, void* ep_void) {
     std::ostringstream out;
     out << "=== " << g_config.app_name << " crash report ===\n";
@@ -417,8 +422,7 @@ std::string do_write_report(const std::string& reason, void* ep_void) {
     else                          RtlCaptureContext(&ctx);
     append_stack(out, ctx, "crashing thread");
 #else
-    (void)ep_void;
-    out << "\n(the call stack is Windows-only)\n";
+    out << linux_stacks::here("crashing thread", ep_void);
 #endif
 
     append_frame_history(out);
@@ -441,6 +445,8 @@ std::string do_write_report(const std::string& reason, void* ep_void) {
     // What the others were doing. Last, and what is above is in the file by now: a
     // process that is broken enough can crash once more while its stacks are read.
     if (f) f << "\n=== other threads ===\n" << other_threads() << std::flush;
+#else
+    if (f) f << "\n=== other threads ===\n" << linux_stacks::other_threads() << std::flush;
 #endif
     return report_path;
 }
@@ -519,16 +525,36 @@ void terminate_handler() {
         catch (const std::exception& ex) { reason = std::string("uncaught std::exception: ") + ex.what(); }
         catch (...)                       { reason = "uncaught non-standard exception"; }
     }
+#if defined(_WIN32)
     handle_fatal(reason, nullptr);
+#else
+    handle_fatal(reason, __builtin_return_address(0));
+#endif
     std::_Exit(3);
 }
 
+const char* signal_name(int sig) {
+    return sig == SIGSEGV ? "SIGSEGV" : sig == SIGABRT ? "SIGABRT"
+         : sig == SIGFPE  ? "SIGFPE"  : sig == SIGILL  ? "SIGILL" : "signal";
+}
+
+#if defined(_WIN32)
 void signal_handler(int sig) {
-    const char* name = sig == SIGSEGV ? "SIGSEGV" : sig == SIGABRT ? "SIGABRT"
-                     : sig == SIGFPE  ? "SIGFPE"  : sig == SIGILL  ? "SIGILL" : "signal";
-    handle_fatal(std::string("signal ") + name, nullptr);
+    handle_fatal(std::string("signal ") + signal_name(sig), nullptr);
     std::_Exit(3);
 }
+#else
+void signal_handler(int sig, siginfo_t* info, void* context) {
+    std::string reason = std::string("signal ") + (sig == SIGBUS ? "SIGBUS" : signal_name(sig));
+    if ((sig == SIGSEGV || sig == SIGBUS) && info != nullptr) {
+        char b[48];
+        std::snprintf(b, sizeof b, " at 0x%016llX", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(info->si_addr)));
+        reason += b;
+    }
+    handle_fatal(reason, const_cast<void*>(linux_stacks::address_of(context)));
+    std::_Exit(3);
+}
+#endif
 
 // ---- hang watchdog ----------------------------------------------------------
 
@@ -544,6 +570,8 @@ std::atomic<const char*> g_patient_for{"the start of the program"};
 std::unique_ptr<std::thread> g_watchdog_thread;
 #if defined(_WIN32)
 HANDLE g_main_thread = nullptr;
+#else
+int g_main_thread = 0;
 #endif
 
 uint64_t mono_ns() {
@@ -653,7 +681,7 @@ bool main_thread_is_parked_on_input() {
 #endif
 
 // `apart`: the time between two samples of the stack.
-void write_hang_report(double stalled_seconds, [[maybe_unused]] std::chrono::duration<double> apart) {
+void write_hang_report(double stalled_seconds, std::chrono::duration<double> apart) {
     // Announce BEFORE sampling. Collecting three stacks takes about four
     // seconds, and a frozen editor is usually killed by the user long before
     // that -- so the detection itself has to reach the log immediately, or the
@@ -689,7 +717,10 @@ void write_hang_report(double stalled_seconds, [[maybe_unused]] std::chrono::dur
         }
     }
 
-#if defined(_WIN32)
+#if !defined(_WIN32)
+    const auto sample_hung_stack = [] { return linux_stacks::stack_of(g_main_thread, "hung thread"); };
+    using linux_stacks::other_threads;
+#endif
     // Three samples: identical stacks mean a spin or a blocking wait; a moving
     // stack means it is grinding, not stuck.
     for (int i = 0; i < 3; ++i) {
@@ -700,9 +731,6 @@ void write_hang_report(double stalled_seconds, [[maybe_unused]] std::chrono::dur
     // Once is enough for the rest: if the main thread is blocked, what matters
     // is which other thread is holding things up, not how it evolves.
     out << "\n=== other threads ===\n" << other_threads(g_main_thread);
-#else
-    out << "\n(stack sampling is Windows-only)\n";
-#endif
 
     append_frame_history(out);
     append_breadcrumbs(out);
@@ -796,10 +824,19 @@ void install_crash_handler(const CrashConfig& cfg) {
     SetErrorMode(SetErrorMode(0) | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
 #endif
     std::set_terminate(terminate_handler);
+#if defined(_WIN32)
     std::signal(SIGABRT, signal_handler);
     std::signal(SIGSEGV, signal_handler);
     std::signal(SIGFPE,  signal_handler);
     std::signal(SIGILL,  signal_handler);
+#else
+    linux_stacks::prepare();
+    struct sigaction act{};
+    act.sa_sigaction = signal_handler;
+    act.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;     // (a crash inside the handler ends the program)
+    sigemptyset(&act.sa_mask);
+    for (const int sig : {SIGABRT, SIGSEGV, SIGFPE, SIGILL, SIGBUS}) sigaction(sig, &act, nullptr);
+#endif
     g_installed = true;
     spdlog::info("[diag] crash handler installed (reports -> {})",
                  g_config.report_dir.empty() ? "(stderr only)" : g_config.report_dir);
@@ -838,7 +875,7 @@ std::string memory_summary() {
                   ms.ullTotalPhys / (1024.0 * 1024 * 1024));
     return b;
 #else
-    return "(non-Windows)";
+    return linux_stacks::memory();
 #endif
 }
 
@@ -853,6 +890,9 @@ void install_hang_watchdog(double seconds) {
         spdlog::warn("[hang] could not duplicate main thread handle; watchdog disabled");
         return;
     }
+#else
+    linux_stacks::prepare();
+    g_main_thread = linux_stacks::this_thread();
 #endif
     g_heartbeat_ns.store(mono_ns(), std::memory_order_relaxed);
     g_watchdog_stop.store(false, std::memory_order_relaxed);
@@ -943,7 +983,8 @@ void init_logging(const std::string& log_dir, const std::string& app_name, size_
             //
             // A named mutex rather than a lock file, because the OS releases it
             // when the process dies: a crashed editor never leaves a stale claim
-            // that would push every later run onto a suffixed name.
+            // that would push every later run onto a suffixed name. (On Linux a
+            // lock on a file, which the system lets go of in the same way.)
             bool second_instance = false;
 #if defined(_WIN32)
             {
@@ -953,12 +994,17 @@ void init_logging(const std::string& log_dir, const std::string& app_name, size_
                 if (s_log_claim == nullptr || GetLastError() == ERROR_ALREADY_EXISTS)
                     second_instance = true;
             }
+            const unsigned long me = GetCurrentProcessId();
+#else
+            static int s_log_claim = -1;               // held for process lifetime
+            if (s_log_claim < 0) s_log_claim = open((log_dir + "/" + app_name + ".lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+            second_instance = s_log_claim >= 0 && flock(s_log_claim, LOCK_EX | LOCK_NB) != 0;
+            const unsigned long me = static_cast<unsigned long>(getpid());
+#endif
             if (second_instance) {
                 keep_newest(log_dir, app_name + "-", ".log", 20);
-                path = log_dir + "/" + app_name + "-" +
-                       std::to_string(static_cast<unsigned long>(GetCurrentProcessId())) + ".log";
+                path = log_dir + "/" + app_name + "-" + std::to_string(me) + ".log";
             }
-#endif
             auto file = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(
                 to_filename(path), /*max_size*/ static_cast<size_t>(5 * 1024 * 1024),
                 /*max_files*/ static_cast<size_t>(3));

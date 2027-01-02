@@ -97,7 +97,7 @@ jobs:
             canvasview_check componentinspector_check cullbench_check curve_check ecsauthority_check editcoalesce_check \
             includes_check notices_check leveltools_check locomotion_check animhooks_check footik_check animgraphrt_check springbones_check projectfile_check ragdoll_check materialcache_check navbake_check \
             navrebase_check npcagent_check palette_check phase3exit_check physrebase_check \
-            playchanges_check credits_check prefab_check projectlinks_check projectupgrade_check reflectio_check sequence_check sharedstore_check gameupdate_check crashsend_check shadercompile_check \
+            playchanges_check credits_check prefab_check projectlinks_check projectupgrade_check reflectio_check sequence_check sharedstore_check gameupdate_check crashsend_check watch_check shadercompile_check \
             shadergraph_check snap_check taskrunner_check terrainbrush_check terraintree_check terraingpu_check scenedraws_check foliage_check movement_check uidoc_check controls_check texgen_check undo_check objecttext_check \
             vehiclemove_check \
             audiobus_check extension_check docio_check gpuzones_check \
@@ -245,7 +245,7 @@ jobs:
             canvasview_check componentinspector_check cullbench_check curve_check ecsauthority_check editcoalesce_check \
             includes_check notices_check leveltools_check locomotion_check animhooks_check footik_check animgraphrt_check springbones_check projectfile_check ragdoll_check materialcache_check navbake_check \
             navrebase_check npcagent_check palette_check phase3exit_check physrebase_check \
-            playchanges_check credits_check prefab_check projectlinks_check projectupgrade_check reflectio_check sequence_check sharedstore_check gameupdate_check crashsend_check shadercompile_check \
+            playchanges_check credits_check prefab_check projectlinks_check projectupgrade_check reflectio_check sequence_check sharedstore_check gameupdate_check crashsend_check watch_check shadercompile_check \
             shadergraph_check snap_check taskrunner_check terrainbrush_check terraintree_check terraingpu_check scenedraws_check foliage_check movement_check uidoc_check controls_check texgen_check undo_check objecttext_check \
             vehiclemove_check \
             audiobus_check extension_check docio_check gpuzones_check \

@@ -1,0 +1,10 @@
+ability frost_nova
+  name Frost Nova
+  cost Mana 25
+  cooldown 8
+  target area
+  radius 5
+  damage 15 cold
+  effect Speed -3 3
+  vfx frost_nova
+end

@@ -20,6 +20,10 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include "linux_ask.h"
+
+#include <unistd.h>
 #endif
 
 namespace schizo::editor::crash_send {
@@ -186,7 +190,8 @@ Owner this_owner() {
 #else
     if (const char* v = std::getenv("HOME")) o.home = v;
     if (const char* v = std::getenv("USER")) o.user = v;
-    if (const char* v = std::getenv("HOSTNAME")) o.computer = v;
+    char name[256] = {};
+    if (gethostname(name, sizeof name - 1) == 0) o.computer = name;
 #endif
     return o;
 }
@@ -247,22 +252,39 @@ void ask_at_start(const fs::path& reports, const std::string& project, const fs:
     if (quiet || address.empty() || !usable_address(address)) return;
     const fs::path report = waiting(reports, project, state);
     if (report.empty()) return;
-#ifdef _WIN32
     const std::string raw = read_file(report);
+    std::string words;
+    bool yes = false;
+#ifdef _WIN32
     Asking a;
     a.title = title;
     a.report = text_to_send(raw, title, version, "", this_owner());
     if (!ask(a)) return;
     asked(state, report, a.never);
-    if (!a.yes) return;
+    yes = a.yes;
+    words = narrow(a.words);
+#else
+    std::error_code ec;
+    const fs::path shown = fs::temp_directory_path(ec) / ("gws_report_" + std::to_string(getpid()) + ".txt");
+    { std::ofstream f(shown, std::ios::binary); f << text_to_send(raw, title, version, "", this_owner()); }
+    const auto answer = linux_ask::ask_about(title,
+        system_words("The game closed unexpectedly last time. Do you want to send this report to those who make it, so that they can repair it? "
+                     "This is all that is sent; your name and your computer's name are not in it.",
+                     "Das Spiel wurde beim letzten Mal unerwartet beendet. Möchtest du diesen Bericht an die Entwickler schicken, damit sie den Fehler "
+                     "beheben können? Mehr wird nicht verschickt; dein Name und der deines Computers stehen nicht darin."),
+        shown.string(), system_words("Send", "Senden"), system_words("Do not send", "Nicht senden"), system_words("Do not ask again", "Nicht mehr fragen"));
+    fs::remove(shown, ec);
+    if (answer == linux_ask::Answer::None) return;             // nobody could be asked: the next start tries again
+    asked(state, report, answer == linux_ask::Answer::Never);
+    yes = answer == linux_ask::Answer::Yes;
+    if (yes) words = linux_ask::line(title, system_words("What did you do just before? (you can leave this empty)", "Was hast du kurz davor gemacht? (kann leer bleiben)"));
+#endif
+    if (!yes) return;
     // The player plays meanwhile; the program's end does not wait for a network that is not there.
-    std::thread([address, title, version, text = text_to_send(raw, title, version, narrow(a.words), this_owner())] {
+    std::thread([address, title, version, text = text_to_send(raw, title, version, words, this_owner())] {
         const bool sent = send(address, text, title, version);
         spdlog::info("[report] the crash report was {}", sent ? "sent" : "not sent: no answer from its address");
     }).detach();
-#else
-    (void)title; (void)version;
-#endif
 }
 
 }  // namespace schizo::editor::crash_send

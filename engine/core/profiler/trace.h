@@ -107,6 +107,8 @@ std::vector<std::string> take_spike_notices();
 
 /// Write the last `frames` frames (0: the whole ring) as Chrome trace JSON.
 bool write(const std::string& path, size_t frames = 0);
+/// The same as text, to be sent elsewhere (watch.h). Empty when nothing was recorded.
+std::string text(size_t frames = 0);
 /// Ask for a write at the end of the current frame (from UI code).
 void request_write(const std::string& path, size_t frames = 0);
 

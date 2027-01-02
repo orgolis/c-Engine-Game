@@ -19,11 +19,15 @@
 #include "script_system.h"
 #include "game_export.h"     // prebuilt_key
 #include "project_paths.h"   // engine_scripts_dir
+#include "script_os.h"
 
 #include <spdlog/spdlog.h>
 #include <atomic>
+#include <array>
 #include <cctype>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -31,52 +35,71 @@
 #include <unordered_map>
 #include <vector>
 
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <cstdint>
-#endif
-
 namespace schizo::editor {
-
-#ifdef _WIN32
 
 namespace {
 
+using namespace script_os;
+
 // ---- hostfxr C ABI (hosting headers not vendored; declarations are stable) ----
+// (texts are wide on Windows and UTF-8 on Linux, the calls cdecl where that is a choice)
+#ifdef _WIN32
+#define GWS_HOST_CALL __cdecl
 using char_t = wchar_t;
+constexpr const char* kHostLibrary = "hostfxr.dll";
+#else
+#define GWS_HOST_CALL
+using char_t = char;
+constexpr const char* kHostLibrary = "libhostfxr.so";
+#endif
+using HostText = std::basic_string<char_t>;
 using hostfxr_handle = void*;
 using hostfxr_initialize_for_runtime_config_fn =
-    int (__cdecl*)(const char_t* runtime_config_path, const void* parameters, hostfxr_handle* host_context_handle);
+    int (GWS_HOST_CALL*)(const char_t* runtime_config_path, const void* parameters, hostfxr_handle* host_context_handle);
 using hostfxr_get_runtime_delegate_fn =
-    int (__cdecl*)(hostfxr_handle host_context_handle, int type, void** delegate);
-using hostfxr_close_fn = int (__cdecl*)(hostfxr_handle);
+    int (GWS_HOST_CALL*)(hostfxr_handle host_context_handle, int type, void** delegate);
+using hostfxr_close_fn = int (GWS_HOST_CALL*)(hostfxr_handle);
 constexpr int hdt_load_assembly_and_get_function_pointer = 5;
 using load_assembly_and_get_function_pointer_fn =
-    int (__cdecl*)(const char_t* assembly_path, const char_t* type_name,
+    int (GWS_HOST_CALL*)(const char_t* assembly_path, const char_t* type_name,
                    const char_t* method_name, const char_t* delegate_type_name,
                    void* reserved, void** out_delegate);
 #define UNMANAGEDCALLERSONLY_METHOD ((const char_t*)-1)
 
-using CsStartFn  = void (__cdecl*)(void* api, uint32_t entity);
-using CsUpdateFn = void (__cdecl*)(void* api, uint32_t entity, float dt);
+using CsStartFn  = void (GWS_HOST_CALL*)(void* api, uint32_t entity);
+using CsUpdateFn = void (GWS_HOST_CALL*)(void* api, uint32_t entity, float dt);
 
-std::wstring widen(const std::string& s) {
+HostText host_text(const std::string& s) {
+#ifdef _WIN32
     if (s.empty()) return {};
     const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
     std::wstring w(static_cast<size_t>(n > 0 ? n - 1 : 0), L'\0');
     if (n > 1) MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), n);
     return w;
+#else
+    return s;
+#endif
 }
 
-int run_capture(const std::string& cmd, std::string& out) {
-    out.clear();
-    const std::string full = cmd + " 2>&1";
-    FILE* p = _popen(full.c_str(), "r");
-    if (!p) return -1;
-    char buf[512];
-    while (fgets(buf, sizeof buf, p)) out += buf;
-    return _pclose(p);
+// Where .NET can be.
+std::vector<std::filesystem::path> dotnet_folders() {
+    std::vector<std::filesystem::path> all;
+    if (const char* root = std::getenv("DOTNET_ROOT"); root && *root) all.emplace_back(root);
+#ifdef _WIN32
+    all.insert(all.end(), {"C:\\Program Files\\dotnet", "C:\\Program Files (x86)\\dotnet"});
+#else
+    std::error_code ec;
+    if (const auto real = std::filesystem::canonical(program_file("dotnet"), ec); !ec) all.push_back(real.parent_path());
+    all.insert(all.end(), {"/usr/share/dotnet", "/usr/lib/dotnet", "/usr/local/share/dotnet"});
+#endif
+    return all;
+}
+
+// "10.0.1" comes after "9.0.11".
+std::array<int, 3> version_of(const std::string& folder) {
+    std::array<int, 3> v{};
+    std::sscanf(folder.c_str(), "%d.%d.%d", &v[0], &v[1], &v[2]);
+    return v;
 }
 
 // Lazily-initialized .NET runtime; shared by all C# script instances.
@@ -89,37 +112,35 @@ struct DotnetRuntime {
         if (tried) { err = "hostfxr init already failed this session"; return false; }
         tried = true;
 
-        // Locate the newest hostfxr.dll under <dotnet root>/host/fxr/.
+        // The newest host library, under <dotnet root>/host/fxr/.
         namespace fs = std::filesystem;
-        const char* roots[] = { "C:\\Program Files\\dotnet", "C:\\Program Files (x86)\\dotnet" };
-        std::string best;
-        for (const char* root : roots) {
-            const fs::path fxr = fs::path(root) / "host" / "fxr";
+        fs::path best;
+        std::array<int, 3> newest{};
+        for (const fs::path& root : dotnet_folders()) {
             std::error_code ec;
-            if (!fs::exists(fxr, ec)) continue;
-            for (const auto& d : fs::directory_iterator(fxr, ec)) {
-                const std::string cand = (d.path() / "hostfxr.dll").string();
-                if (fs::exists(cand) && (best.empty() || d.path().filename().string() >
-                                                          fs::path(best).parent_path().filename().string()))
-                    best = cand;
+            for (fs::directory_iterator d(root / "host" / "fxr", ec), end; !ec && d != end; d.increment(ec)) {
+                std::error_code none;
+                const fs::path file = d->path() / kHostLibrary;
+                const auto version = version_of(d->path().filename().string());
+                if (fs::exists(file, none) && (best.empty() || version > newest)) { best = file; newest = version; }
             }
         }
-        if (best.empty()) { err = ".NET not found (no hostfxr.dll under Program Files/dotnet)"; return false; }
+        if (best.empty()) { err = std::string(".NET was not found (no ") + kHostLibrary + "; DOTNET_ROOT names its folder)"; return false; }
 
-        HMODULE fxr = LoadLibraryA(best.c_str());
-        if (!fxr) { err = "failed to load " + best; return false; }
+        const Library fxr = open_library(best.string(), err);
+        if (!fxr) return false;
         auto init_fn = reinterpret_cast<hostfxr_initialize_for_runtime_config_fn>(
-            GetProcAddress(fxr, "hostfxr_initialize_for_runtime_config"));
+            find_in(fxr, "hostfxr_initialize_for_runtime_config"));
         auto get_delegate_fn = reinterpret_cast<hostfxr_get_runtime_delegate_fn>(
-            GetProcAddress(fxr, "hostfxr_get_runtime_delegate"));
+            find_in(fxr, "hostfxr_get_runtime_delegate"));
         auto close_fn = reinterpret_cast<hostfxr_close_fn>(
-            GetProcAddress(fxr, "hostfxr_close"));
+            find_in(fxr, "hostfxr_close"));
         if (!init_fn || !get_delegate_fn || !close_fn) {
             err = "hostfxr exports missing"; return false;
         }
 
         hostfxr_handle handle = nullptr;
-        const std::wstring wcfg = widen(runtime_config);
+        const HostText wcfg = host_text(runtime_config);
         int rc = init_fn(wcfg.c_str(), nullptr, &handle);
         if (rc != 0 && rc != 1 /*Success_HostAlreadyInitialized*/ && rc != 2) {
             err = "hostfxr_initialize_for_runtime_config failed (0x" +
@@ -131,7 +152,7 @@ struct DotnetRuntime {
         close_fn(handle);
         if (rc != 0 || !fn) { err = "hostfxr_get_runtime_delegate failed"; return false; }
         load_fn = reinterpret_cast<load_assembly_and_get_function_pointer_fn>(fn);
-        spdlog::info("[script] .NET runtime hosted via {}", best);
+        spdlog::info("[script] .NET runtime hosted via {}", best.string());
         return true;
     }
 };
@@ -144,7 +165,7 @@ using CsCommandFn = void (*)(ScriptApi*);
 class CsInstance final : public ScriptInstance {
 public:
     CsInstance(const ScriptApi* api, CsStartFn s, CsUpdateFn u,
-               std::wstring asm_path, std::wstring type_name)
+               HostText asm_path, HostText type_name)
         : api_(api), start_(s), update_(u),
           asm_path_(std::move(asm_path)), type_name_(std::move(type_name)) {}
     bool start(uint32_t entity, std::string& err) override {
@@ -169,7 +190,7 @@ public:
         if (it == commands_.end()) {
             void*     fn  = nullptr;
             const int lrc = g_dotnet.load_fn(asm_path_.c_str(), type_name_.c_str(),
-                                             widen(key).c_str(),
+                                             host_text(key).c_str(),
                                              UNMANAGEDCALLERSONLY_METHOD, nullptr, &fn);
             if (lrc != 0 || !fn) {
                 err = "Schizo.Bridge." + key + " not found or not [UnmanagedCallersOnly] (0x" +
@@ -185,8 +206,8 @@ private:
     const ScriptApi* api_;
     CsStartFn        start_;
     CsUpdateFn       update_;
-    std::wstring     asm_path_;
-    std::wstring     type_name_;
+    HostText         asm_path_;
+    HostText         type_name_;
     std::unordered_map<std::string, CsCommandFn> commands_;
 };
 
@@ -228,6 +249,7 @@ bool dotnet_build(const std::string& source_path, const std::filesystem::path& d
                 "    <Nullable>enable</Nullable>\n"
                 "    <AssemblyName>" << asm_name << "</AssemblyName>\n"
                 "    <GenerateRuntimeConfigurationFiles>true</GenerateRuntimeConfigurationFiles>\n"
+                "    <RollForward>Major</RollForward>\n"      // (a newer .NET will do)
                 "    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>\n"
                 "  </PropertyGroup>\n"
                 "</Project>\n";
@@ -239,8 +261,8 @@ bool dotnet_build(const std::string& source_path, const std::filesystem::path& d
     spdlog::info("[script] dotnet build '{}' -> {}", source_path, out_dir);
     std::string output;
     const int rc = run_capture(
-        "dotnet build \"" + (dir / "script.csproj").string() +
-        "\" -c Release -o \"" + out_dir + "\" --nologo -v q", output);
+        "dotnet build " + in_quotes((dir / "script.csproj").string()) +
+        " -c Release -o " + in_quotes(out_dir) + " --nologo -v q", output);
     if (rc != 0) {
         err = "C# compile failed: " + output.substr(0, 600);
         return false;
@@ -282,7 +304,7 @@ public:
                 return nullptr;
             }
             const fs::path inst = fs::path(pb.instance_dir) /
-                                  ("cs_" + std::to_string(GetCurrentProcessId()) + "_" + std::to_string(n));
+                                  ("cs_" + std::to_string(process_number()) + "_" + std::to_string(n));
             fs::create_directories(inst, ec);
             for (const auto& f : fs::directory_iterator(pre, ec))
                 if (f.is_regular_file() && !stage_file(f.path().string(), inst / f.path().filename())) {
@@ -301,23 +323,22 @@ public:
             if (!dotnet_build(source_path, dir, asm_name, out_dir, err)) return nullptr;
         }
 
-        const std::string asm_path = out_dir + "\\" + asm_name + ".dll";
-        const std::string cfg_path =
-            fs::absolute(out_dir + "\\" + asm_name + ".runtimeconfig.json").string();
+        const std::string asm_path = (fs::path(out_dir) / (asm_name + ".dll")).string();
+        const std::string cfg_path = fs::absolute(fs::path(out_dir) / (asm_name + ".runtimeconfig.json")).string();
         if (!fs::exists(asm_path)) {
             err = "dotnet build reported success but no assembly at " + asm_path;
             return nullptr;
         }
         if (!g_dotnet.ensure(cfg_path, err)) return nullptr;
 
-        const std::wstring wasm  = widen(fs::absolute(asm_path).string());
-        const std::wstring wtype = widen("Schizo.Bridge, " + asm_name);
+        const HostText wasm  = host_text(fs::absolute(asm_path).string());
+        const HostText wtype = host_text("Schizo.Bridge, " + asm_name);
         void* start_fn = nullptr;
         void* update_fn = nullptr;
-        int lrc = g_dotnet.load_fn(wasm.c_str(), wtype.c_str(), L"Start",
+        int lrc = g_dotnet.load_fn(wasm.c_str(), wtype.c_str(), host_text("Start").c_str(),
                                    UNMANAGEDCALLERSONLY_METHOD, nullptr, &start_fn);
         if (lrc != 0) { err = "failed to bind Schizo.Bridge.Start (0x" + std::to_string(lrc) + ")"; return nullptr; }
-        lrc = g_dotnet.load_fn(wasm.c_str(), wtype.c_str(), L"Update",
+        lrc = g_dotnet.load_fn(wasm.c_str(), wtype.c_str(), host_text("Update").c_str(),
                                UNMANAGEDCALLERSONLY_METHOD, nullptr, &update_fn);
         if (lrc != 0) { err = "failed to bind Schizo.Bridge.Update (0x" + std::to_string(lrc) + ")"; return nullptr; }
 
@@ -340,7 +361,7 @@ bool export_cs_script(const std::string& rel_source, const std::string& out_dir,
     // The build's own project lives in the temp folder: nothing is written
     // into the project being exported.
     const fs::path dir = fs::temp_directory_path(ec) /
-                         ("gws-export-cs-" + std::to_string(GetCurrentProcessId()) + "-" + key);
+                         ("gws-export-cs-" + std::to_string(process_number()) + "-" + key);
     fs::remove_all(dir, ec);
     const bool ok = dotnet_build(rel_source, dir, prebuilt_assembly_name(key), out_dir, error);
     fs::remove_all(dir, ec);
@@ -350,15 +371,5 @@ bool export_cs_script(const std::string& rel_source, const std::string& out_dir,
     }
     return ok;
 }
-
-#else  // !_WIN32
-
-std::unique_ptr<ScriptHost> make_cs_host() { return nullptr; }
-bool export_cs_script(const std::string&, const std::string&, std::string& error) {
-    error = "C# scripts are built for Windows games only";
-    return false;
-}
-
-#endif
 
 }  // namespace schizo::editor

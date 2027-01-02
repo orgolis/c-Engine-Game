@@ -1,0 +1,2 @@
+ui layer=1
+label id=count anchor=top x=0 y=40 w=600 h=50 text="Crystals  {flag.crystals} / 5" size=34 align=center shadow=1

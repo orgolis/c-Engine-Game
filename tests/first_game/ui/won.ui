@@ -1,0 +1,5 @@
+ui modal pause cover layer=20
+panel  id=back  anchor=fill color=0.02,0.06,0.05,0.9
+label  id=title anchor=center x=0 y=-180 w=1200 h=120 text="You found them all" size=80 align=center
+button id=again anchor=center x=0 y=0   w=360 h=70 text="Once more" size=30
+button id=quit  anchor=center x=0 y=90  w=360 h=70 text="Quit"  size=30

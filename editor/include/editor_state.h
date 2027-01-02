@@ -95,7 +95,6 @@ enum class TerrainTool : int;             // terrain_brushes.h
 namespace gws::audio { class AudioEngine; }
 namespace schizo::editor { class EcsSceneBridge; class MaterialAssetCache; class AssetMeshCache; }
 
-enum class GameExportTarget { Linux, Windows, Both };
 
 struct EditorState {
     schizo::editor::EditorScene* editor_scene = nullptr;
@@ -545,12 +544,6 @@ struct EditorState {
     uint64_t    game_export_task_id = 0;
     std::string game_export_platform;
     std::string game_export_result;
-    GameExportTarget game_export_target =
-#if defined(_WIN32)
-        GameExportTarget::Windows;
-#else
-        GameExportTarget::Linux;
-#endif
     // The Windows exporter's dialog: settings (config/export.ini), what an
     // export would make (refreshed as they change), and the last result.
     schizo::editor::gexport::Settings export_settings;

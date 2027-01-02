@@ -79,6 +79,8 @@ Capture snapshot(size_t frames = 0);
 /// A trace written by trace::write (or any Chrome trace with the same
 /// layout: pid 1 CPU with tid 0 the frames, pid 2 GPU, pid 3 counters).
 bool load(const std::string& path, Capture& out, std::string* error = nullptr);
+/// The same from the file's text (trace.h `text`, sent from another computer).
+bool load_text(const std::string& text, Capture& out, std::string* error = nullptr);
 
 struct ZoneStat {
     std::string name;

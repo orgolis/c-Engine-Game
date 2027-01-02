@@ -16,7 +16,7 @@ kept up to date through the [GameWorldshaper Hub](https://github.com/orgolis/Wor
 
 ## Status
 
-**v0.9.74.** Usable and under active development by a small team.
+**v0.9.75.** Usable and under active development by a small team.
 
 | | |
 |---|---|
@@ -71,7 +71,7 @@ a LAN. See [`docs/systems/ONLINE_PLAY.md`](docs/systems/ONLINE_PLAY.md).
 **Shipping** — **Project → Export Game…** makes the project into a game: on Windows
 a folder with the game's own program (its name, icon and version; no console), its
 C++ and C# scripts built ahead so players need no compiler, the player's settings and
-saves kept per player, and a `.zip` to share; a single `.run` file on Linux. See
+saves kept per player, and a `.zip` to share; a `.tar.gz` on Linux. See
 [`docs/EXPORTING_A_GAME.md`](docs/EXPORTING_A_GAME.md).
 
 **Tooling** — `gws`, a CLI covering `test`, `cook`, `validate`, `docs`, `project`,
@@ -91,9 +91,10 @@ Install the [Hub](https://github.com/orgolis/WorldShaper-Hub), then
 launches the editor. You do not need to build anything. It needs Windows 10 or 11, a
 64-bit processor from about 2012 or later (SSE4.2) and a graphics card with Vulkan 1.3.
 
-On Linux the Hub cannot download engines yet. Take
+On Linux, unpack the Hub's `.tar.gz` into a folder of your own and start
+`GameWorldshaperHub`; it downloads engines as on Windows. Without the Hub, take
 `engine-vX.Y.Z-linux-x86_64.tar.gz` from a
-[release](https://github.com/orgolis/c-Engine-Game/releases) instead, extract it
+[release](https://github.com/orgolis/c-Engine-Game/releases), extract it
 anywhere and run `./editor`. Its `README-LINUX.txt` lists the requirements
 (glibc 2.39 or newer, which means Ubuntu 24.04, Debian 13, Fedora 40, Arch or later,
 plus a Vulkan driver).
@@ -175,13 +176,10 @@ been run on Intel Iris Xe under Mesa.
 **Not verified yet** — other GPUs and drivers (NVIDIA's proprietary driver in
 particular), and distributions other than Ubuntu. Reports are welcome.
 
-**Windows-only for now**
+**Different from Windows**
 
-- **C++ and C# scripting.** Python scripts and editor extensions work everywhere;
-  the C++ host builds a DLL and the C# host loads .NET from `Program Files`.
-- **Crash reports** are written, but without a stack trace.
-- **Installing through the Hub.** Releases from 0.8.5 on carry a Linux package, but
-  the Linux Hub cannot download it yet; extract it by hand.
+- **Scripts in C++** are built with `g++`, scripts in C# need the .NET SDK, as on Windows. Python needs nothing.
+- **Accounts and groups** in the editor are on Windows only.
 
 The folder picker uses `zenity`, falling back to `kdialog`; with neither installed it
 does nothing.

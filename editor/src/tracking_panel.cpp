@@ -10,6 +10,7 @@
 #include "profiler/profiler.h"
 #include "profiler/sampler.h"
 #include "profiler/trace.h"
+#include "profiler/watch.h"
 
 #include <imgui.h>
 
@@ -19,9 +20,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 #include <cstdint>
 
@@ -75,6 +78,13 @@ struct State {
     bool   finding = false;               // this window started a site watch
     bool   have_sites = false;
     gws::memwatch::Sites sites;
+    // A program on another computer (profiler/watch.h)
+    bool   far = false;
+    bool   far_was_on = false;
+    char   address[96] = "";
+    char   code[32] = "";
+    std::string far_text;                 // the last capture, as its file
+    gws::watch::Viewer viewer;
 };
 
 State& st() { static State s; return s; }
@@ -531,6 +541,7 @@ void draw_memory(State& s) {
     plot_counter(c, "cmd.barriers", "barriers a frame");
     plot_counter(c, "cmd.copy_KB", "KB copied on the GPU a frame");
 
+    if (s.far) { ImGui::TextDisabled("Who holds the memory, and what grows over minutes, is only shown for this program."); return; }
     ImGui::SeparatorText("Live now: who holds the memory");
     constexpr double MB = 1024.0 * 1024.0;
     if (ImGui::BeginTable("##live", 2, ImGuiTableFlags_SizingStretchSame)) {
@@ -861,31 +872,92 @@ void ShowGpuMemoryKinds() {
     ImGui::EndTable();
 }
 
+namespace {
+
+/// Whose frames are looked at: this program's, or another's (profiler/watch.h).
+void draw_whose(State& s) {
+    using Far = gws::watch::Viewer::State;
+    static const char* test = std::getenv("GWS_TEST_WATCH");     // "<address> <code>": connect, and take a capture
+    if (static bool once = false; test && !std::exchange(once, true)) {
+        std::sscanf(test, "%95s %31s", s.address, s.code);
+        s.far = true;
+        s.viewer.connect(s.address, s.code);
+    }
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Look at");
+    ImGui::SameLine();
+    if (ImGui::RadioButton("this program", !s.far) && s.far) { s.viewer.disconnect(); s.far = s.follow = s.far_was_on = false; }
+    ImGui::SameLine();
+    if (ImGui::RadioButton("another computer", s.far) && !s.far) { s.far = true; s.follow = false; }
+    ImGui::SetItemTooltip("A game or a dedicated server that was started with --watch.\nIt writes the port and the code into its log.");
+    if (!s.far) return;
+    const Far state = s.viewer.state();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(state != Far::Off);
+    ImGui::SetNextItemWidth(190);
+    ImGui::InputTextWithHint("##address", "address, 192.168.0.5", s.address, sizeof s.address);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(90);
+    const bool enter = ImGui::InputTextWithHint("##code", "code", s.code, sizeof s.code, ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (state == Far::Off) {
+        s.far_was_on = false;
+        if (ImGui::Button("Connect") || enter) s.viewer.connect(s.address, s.code);
+        if (const std::string why = s.viewer.problem(); !why.empty()) ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "%s", why.c_str());
+        return;
+    }
+    if (ImGui::Button(state == Far::Connecting ? "Stop" : "Disconnect")) { s.viewer.disconnect(); return; }
+    ImGui::SameLine();
+    if (state == Far::Connecting) { ImGui::TextDisabled("connecting..."); return; }
+    ImGui::TextDisabled("%s", s.viewer.name().c_str());
+    if (!std::exchange(s.far_was_on, true)) s.viewer.record(true);      // (it stops again when nobody looks any more)
+    if (test && !s.a.ok && s.viewer.status().frames >= 100) s.viewer.ask(100);
+    tr::Capture c;
+    if (s.viewer.take(c, &s.far_text)) {
+        GWS_PROFILE_ZONE("tracking.arrived");
+        s.status = c.empty() ? "Nothing recorded there yet." : "";
+        set_a(s, std::move(c), s.viewer.name() + " " + now_label());
+    }
+}
+
+}  // namespace
+
 void ShowTrackingWindow(bool* open, const std::string& captures_dir) {
     if (!*open) return;
     State& s = st();
     ImGui::SetNextWindowSize(ImVec2(1100, 640), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Tracking", open)) { ImGui::End(); return; }
 
-    // ---- What is shown: the recorder's frames, or a capture from disk ----
-    bool rec = tr::enabled();
-    if (ImGui::Checkbox("Record", &rec)) tr::set_enabled(rec);
+    // ---- What is shown: the recorder's frames (here or on another computer), or a capture from disk ----
+    draw_whose(s);
+    const bool far = s.far, there = far && s.viewer.state() == gws::watch::Viewer::State::On;
+    const auto far_now = s.viewer.status();
+    const size_t recorded = far ? far_now.frames : tr::frames_recorded();
+    ImGui::BeginDisabled(far && !there);
+    bool rec = far ? there && far_now.recording : tr::enabled();
+    if (ImGui::Checkbox("Record", &rec)) { if (far) s.viewer.record(rec); else tr::set_enabled(rec); }
+    ImGui::EndDisabled();
     ImGui::SetItemTooltip("Keep the last %zu frames: every thread's zones, the GPU's, counters, warnings.\n"
                           "One zone costs %.0f ns while recording; off, nothing.", tr::capacity(), tr::zone_cost_ns());
     ImGui::SameLine();
     ImGui::BeginDisabled(!rec);
-    if (ImGui::Button("Capture")) {
+    if (ImGui::Button(far && s.viewer.waiting() ? "Capture...###capture" : "Capture###capture")) {
         GWS_PROFILE_ZONE("tracking.snapshot");
+        if (far) s.viewer.ask(0);
+        else {
         set_a(s, tr::snapshot(), "live " + now_label());
         s.status = s.a.ok ? "" : "Nothing recorded yet.";
+        }
     }
     ImGui::SetItemTooltip("The recorder's frames, now (A).");
     ImGui::SameLine();
-    bool count_gpu = ::gws::live::on(::gws::live::GpuStats);
-    if (ImGui::Checkbox("Count GPU work", &count_gpu)) ::gws::live::set(::gws::live::GpuStats, count_gpu);
+    bool count_gpu = far ? far_now.gpu_work : ::gws::live::on(::gws::live::GpuStats);
+    if (ImGui::Checkbox("Count GPU work", &count_gpu)) { if (far) s.viewer.count_gpu(count_gpu); else ::gws::live::set(::gws::live::GpuStats, count_gpu); }
     ImGui::SetItemTooltip("Every GPU pass's vertices, primitives and vertex, pixel and compute shader runs\n"
                           "(pipeline statistics, GWS_GPU_STATS), in the GPU work tab and the timeline.\n"
                           "Off by default: the queries can cost GPU time on some drivers.");
+    if (!far) {
     ImGui::SameLine();
     bool catching = !::gws::live::on(::gws::live::NoSpikeCatcher);
     if (ImGui::Checkbox("Catch spikes", &catching)) ::gws::live::set(::gws::live::NoSpikeCatcher, !catching);
@@ -893,6 +965,7 @@ void ShowTrackingWindow(bool* open, const std::string& captures_dir) {
                           "or a memory jump happens: as many frames before as after, with why the frame was slow.\n"
                           "Into %s (the 10 newest kept); listed below with the saved captures.",
                           tr::spike_dir().empty() ? "diagnostics/spikes" : tr::spike_dir().c_str());
+    }
     ImGui::SameLine();
     ImGui::Checkbox("Follow", &s.follow);
     ImGui::SetItemTooltip("Take a capture every second.");
@@ -902,10 +975,20 @@ void ShowTrackingWindow(bool* open, const std::string& captures_dir) {
         std::snprintf(name, sizeof name, "capture_%lld.json",
                       static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(
                           std::chrono::system_clock::now().time_since_epoch()).count()));
+        if (far) {
+            // What arrived last, as it is on the screen.
+            std::error_code ec;
+            std::filesystem::create_directories(captures_dir, ec);
+            std::ofstream f(std::filesystem::path(captures_dir) / name, std::ios::binary);
+            f << s.far_text;
+            s.status = s.far_text.empty() ? "Take a capture first." : f.flush() ? std::string("Saved ") + name : std::string("Could not write ") + name;
+            s.files_at = -1e9;
+        } else {
         tr::request_write((std::filesystem::path(captures_dir) / name).string());
         s.files_at = -1e9;
         s.status = std::string("Saving ") + name + " (the recorder's frames)";
         s.saving = name;
+        }
     }
     ImGui::SetItemTooltip("Write the recorder's frames to %s\n(Chrome trace JSON: also opens in ui.perfetto.dev).", captures_dir.c_str());
     ImGui::EndDisabled();
@@ -914,7 +997,7 @@ void ShowTrackingWindow(bool* open, const std::string& captures_dir) {
     // and capture again at 450), and show that tab.
     static const char* test_tab = std::getenv("GWS_TEST_TRACKING");
     static int test_step = 0;
-    if (test_tab && rec) {
+    if (test_tab && rec && !far) {
         const std::string tab = test_tab;
         if (test_step == 0 && ImGui::GetFrameCount() >= 350) {
             set_a(s, tr::snapshot(100), "test A");
@@ -928,7 +1011,8 @@ void ShowTrackingWindow(bool* open, const std::string& captures_dir) {
     if (s.follow && rec && ImGui::GetTime() >= s.follow_next) {
         GWS_PROFILE_ZONE("tracking.snapshot");
         s.follow_next = ImGui::GetTime() + 1.0;
-        set_a(s, tr::snapshot(), "live " + now_label());
+        if (far) s.viewer.ask(120);
+        else     set_a(s, tr::snapshot(), "live " + now_label());
     }
 
     ImGui::SameLine();
@@ -963,7 +1047,7 @@ void ShowTrackingWindow(bool* open, const std::string& captures_dir) {
                     s.b.ok ? s.b.label.c_str() : "");
     else
         ImGui::TextDisabled(rec ? "Recording (%zu frames). Capture to look at them." : "Record, then Capture -- or open a saved capture.",
-                            tr::frames_recorded());
+                            recorded);
     if (!s.status.empty()) { ImGui::SameLine(); ImGui::TextDisabled("  %s", s.status.c_str()); }
     if (!s.saving.empty()) {
         const std::string last = tr::last_written();
@@ -984,7 +1068,7 @@ void ShowTrackingWindow(bool* open, const std::string& captures_dir) {
             }
             ImGui::EndTabItem();
         }
-        auto test_sel = [&](const char* t) { return test_tab && std::string(test_tab) == t && test_step > 0 ? ImGuiTabItemFlags_SetSelected : 0; };
+        auto test_sel = [&](const char* t) { return test_tab && std::string(test_tab) == t && (test_step > 0 || (far && s.a.ok)) ? ImGuiTabItemFlags_SetSelected : 0; };
         if (ImGui::BeginTabItem("Zones", nullptr, test_sel("zones"))) { if (s.a.ok) draw_zones(s); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("GPU work", nullptr, test_sel("gpu_work"))) { if (s.a.ok) draw_gpu_work(s); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Memory", nullptr, test_sel("memory"))) { draw_memory(s); ImGui::EndTabItem(); }
@@ -992,7 +1076,7 @@ void ShowTrackingWindow(bool* open, const std::string& captures_dir) {
         std::snprintf(issues, sizeof issues, "Issues (%zu)###issues", s.a.sum.issues.size());
         if (ImGui::BeginTabItem(issues, nullptr, test_sel("issues"))) { if (s.a.ok) draw_issues(s); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Compare", nullptr, test_sel("compare"))) { draw_compare(s); ImGui::EndTabItem(); }
-        if (ImGui::BeginTabItem("Lines", nullptr, test_sel("lines"))) { draw_lines(s); ImGui::EndTabItem(); }
+        if (!far && ImGui::BeginTabItem("Lines", nullptr, test_sel("lines"))) { draw_lines(s); ImGui::EndTabItem(); }
         ImGui::EndTabBar();
     }
     ImGui::End();

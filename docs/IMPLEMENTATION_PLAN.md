@@ -285,10 +285,10 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 **8b · Out of the house**
 
 - [ ] **104** · [SHP-3] · Licences, the rest (S)
-- [ ] **105** · [PLT-1] · The rest of Linux (M)
+- [x] **105** · [PLT-1] · The rest of Linux (M)
 - [x] **106** · [SHP-2] · Small updates for a shipped game (M)
 - [ ] **107** · [SHP-1] · Steam (M)
-- [x] **108** · [SHP-6] · Crash reports from players (M)
+- [ ] **108** · [SHP-6] · Crash reports from players (M)
 - [ ] **109** · [SHP-7] · Numbers from players, values, accounts (M)
 - [ ] **110** · [DBG-5] · Measure a running game from another machine (M)
 
@@ -675,18 +675,18 @@ step touches its subject.
   License now. Left are the terms for commercial games, and whether the holder stays
   `orgolis` or becomes a legal name. This needs a person. *Proof:* both are decided and
   stand in [LICENSING.md](LICENSING.md).
-- **105 · [PLT-1]** (M) **The rest of Linux.** In this order: C++ scripts (`dlopen`), C#
-  scripts, call stacks in crash reports, an exporter with everything the Windows one does,
-  the Hub. *Proof:* the test game, exported on Linux and played there.
 - **107 · [SHP-1]** (M) **Steam.** Load Steam's library while running, so the engine builds
   without it. Achievements, then cloud saves, then the workshop. The upload belongs to the
   Hub. *Proof:* a test app on Steam.
+- **108 · [SHP-6]** (M) **Crash reports from players.** Built with v0.9.74: the game asks at
+  its next start, shows the report and sends it after a yes, and `gws crash receive` takes it.
+  *Proof, still missing:* a crash on another machine ends up in `gws crash`.
 - **109 · [SHP-7]** (M) **Numbers from players, values, accounts.** Three functions in the
   engine and one service behind them. Choose the service when a game is about to ship.
   *Proof:* a value changed on the web page changes the game.
-- **110 · [DBG-5]** (M) **Measure a running game from another machine.** The tracking tool
-  sends what it records over the network, and the editor shows it in the same window.
-  *Proof:* the dedicated server on another PC.
+- **110 · [DBG-5]** (M) **Measure a running game from another machine.** Built with v0.9.75:
+  a program started with `--watch` can be looked at in the Tracking window of an editor
+  elsewhere ([TRACKING.md](testing/TRACKING.md)). *Proof, still missing:* the dedicated server on another PC.
 
 ### 9. A bigger, living world
 

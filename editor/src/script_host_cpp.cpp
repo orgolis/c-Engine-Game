@@ -1,9 +1,9 @@
 // ============================================================
-// Native C++ script backend — g++ -> DLL hot swap (Stage 12)
+// Native C++ script backend — g++ -> DLL (.so on Linux) hot swap (Stage 12)
 // ============================================================
 //
 // A user .cpp (including assets/scripts/schizo_script.h) is compiled with the
-// system g++ into script_cache/<name>_<n>.dll, LoadLibrary'd, and its exported
+// system g++ into script_cache/<name>_<n>.dll (.so), loaded, and its exported
 // on_start/on_update called with the SAME ScriptApi table every backend uses.
 // Hot reload: the ScriptSystem re-creates the instance on file change; each
 // compile targets a FRESH dll name (Windows locks loaded DLLs), the old module
@@ -16,6 +16,7 @@
 #include "script_system.h"
 #include "game_export.h"     // prebuilt_key
 #include "project_paths.h"   // engine_scripts_dir
+#include "script_os.h"
 
 #include "playtest/chance.h"
 
@@ -29,11 +30,6 @@
 #include <fstream>
 #include <array>
 #include <string>
-
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#endif
 
 // Layout guard: the shipped SDK header must stay binary-identical to the
 // editor's ScriptApi. A drift breaks user scripts at runtime — fail the
@@ -76,9 +72,21 @@ static_assert(offsetof(SchizoScriptApi, get_forward) ==
 
 namespace schizo::editor {
 
-#ifdef _WIN32
-
 namespace {
+
+using namespace script_os;
+
+// How a script is built. On Linux: code that can lie anywhere, only what SCHIZO_SCRIPT
+// marks seen from outside, and no "unique" symbols: a library with one is never let go
+// of, and two objects with the same script would share its variables.
+std::string build_options([[maybe_unused]] const std::string& compiler) {
+    std::string s = " -std=c++17 -O2 -shared ";
+#ifndef _WIN32
+    s += "-fPIC -fvisibility=hidden ";
+    if (compiler.find("clang") == std::string::npos) s += "-fno-gnu-unique ";
+#endif
+    return s;
+}
 
 using StartFn  = void (*)(const SchizoScriptApi*, unsigned);
 using UpdateFn = void (*)(const SchizoScriptApi*, unsigned, float);
@@ -87,27 +95,14 @@ using UpdateFn = void (*)(const SchizoScriptApi*, unsigned, float);
 // a lifecycle hook.
 using CommandFn = void (*)(const SchizoScriptApi*);
 
-// Run a command line, capture combined stdout+stderr, return exit code.
-int run_capture(const std::string& cmd, std::string& out) {
-    out.clear();
-    // cmd.exe strips the outer quote pair. Keep the compiler and the script's
-    // own quoted paths intact, including installs/projects containing spaces.
-    const std::string full = "\"" + cmd + " 2>&1\"";
-    FILE* p = _popen(full.c_str(), "r");
-    if (!p) return -1;
-    char buf[512];
-    while (fgets(buf, sizeof buf, p)) out += buf;
-    return _pclose(p);
-}
-
 class CppInstance final : public ScriptInstance {
 public:
-    CppInstance(HMODULE mod, std::string dll_path, const ScriptApi* api,
+    CppInstance(Library mod, std::string dll_path, const ScriptApi* api,
                 StartFn s, UpdateFn u)
         : mod_(mod), dll_path_(std::move(dll_path)), api_(api), start_(s), update_(u) {}
 
     ~CppInstance() override {
-        if (mod_) FreeLibrary(mod_);
+        if (mod_) close_library(mod_);
         // Best-effort: remove the now-unloaded dll from the cache.
         std::error_code ec;
         std::filesystem::remove(dll_path_, ec);
@@ -127,7 +122,7 @@ public:
     // Both optional:  int on_save(api, entity, char* out, int size)   how long its text is
     //                 void on_load(api, entity, const char* text)
     std::string saved(uint32_t entity, scene::Scene&) override {
-        const auto fn = mod_ ? reinterpret_cast<int (*)(const SchizoScriptApi*, unsigned, char*, int)>(GetProcAddress(mod_, "on_save")) : nullptr;
+        const auto fn = mod_ ? reinterpret_cast<int (*)(const SchizoScriptApi*, unsigned, char*, int)>(find_in(mod_, "on_save")) : nullptr;
         if (!fn) return {};
         std::string text(4096, '\0');
         int n = fn(reinterpret_cast<const SchizoScriptApi*>(api_), entity, text.data(), static_cast<int>(text.size()));
@@ -139,7 +134,7 @@ public:
         return text;
     }
     void load(uint32_t entity, const std::string& saved, scene::Scene&) override {
-        if (const auto fn = mod_ ? reinterpret_cast<void (*)(const SchizoScriptApi*, unsigned, const char*)>(GetProcAddress(mod_, "on_load")) : nullptr)
+        if (const auto fn = mod_ ? reinterpret_cast<void (*)(const SchizoScriptApi*, unsigned, const char*)>(find_in(mod_, "on_load")) : nullptr)
             fn(reinterpret_cast<const SchizoScriptApi*>(api_), entity, saved.c_str());
     }
 
@@ -149,10 +144,10 @@ public:
     bool invoke(const char* token, std::string& err) override {
         if (!token || !*token) { err = "empty command token"; return false; }
         if (!mod_) { err = "script module is not loaded"; return false; }
-        auto fn = reinterpret_cast<CommandFn>(GetProcAddress(mod_, token));
+        auto fn = reinterpret_cast<CommandFn>(find_in(mod_, token));
         if (!fn) {
             err = std::string("the script exports no function named '") + token +
-                  "' (it must be extern \"C\" and __declspec(dllexport))";
+                  "' (write SCHIZO_SCRIPT before it)";
             return false;
         }
         fn(reinterpret_cast<const SchizoScriptApi*>(api_));
@@ -160,7 +155,7 @@ public:
     }
 
 private:
-    HMODULE          mod_;
+    Library          mod_;
     std::string      dll_path_;
     const ScriptApi* api_;
     StartFn          start_;
@@ -175,7 +170,9 @@ std::string script_compiler() {
     std::error_code ec;
     if (const char* configured = std::getenv("GWS_SCRIPT_CXX"); configured && fs::is_regular_file(configured, ec))
         return configured;
+#ifdef _WIN32
     if (fs::is_regular_file("C:/Strawberry/c/bin/g++.exe", ec)) return "C:/Strawberry/c/bin/g++.exe";
+#endif
     return "g++";
 }
 
@@ -183,9 +180,9 @@ std::string script_compiler() {
 // engine's, for `#include "schizo_script.h"` in a project that has no copy of it.
 std::string include_folders(const std::string& script) {
     namespace fs = std::filesystem;
-    std::string s = " -I \"assets/scripts\"";
-    if (const std::string own = fs::path(script).parent_path().string(); !own.empty()) s += " -I \"" + own + "\"";
-    if (const std::string engine = engine_scripts_dir().string(); !engine.empty()) s += " -I \"" + engine + "\"";
+    std::string s = " -I " + in_quotes("assets/scripts");
+    if (const std::string own = fs::path(script).parent_path().string(); !own.empty()) s += " -I " + in_quotes(own);
+    if (const std::string engine = engine_scripts_dir().string(); !engine.empty()) s += " -I " + in_quotes(engine);
     return s;
 }
 
@@ -209,14 +206,14 @@ bool build_cpp_script(const std::string& source_path, std::string& dll, std::str
         // copy of it (never a compiler on the player's computer).
         if (const PrebuiltScripts& pb = prebuilt_scripts(); !pb.dir.empty()) {
             const std::string rel = project_relative(source_path);
-            const fs::path pre = fs::path(pb.dir) / (gexport::prebuilt_key(rel) + ".dll");
+            const fs::path pre = fs::path(pb.dir) / (gexport::prebuilt_key(rel) + kLibrary);
             if (!fs::is_regular_file(pre, ec)) {
                 err = "this game was exported without the script " + rel + " (export it again)";
                 return false;
             }
             fs::create_directories(pb.instance_dir, ec);
-            dll = (fs::path(pb.instance_dir) / (stem + "_" + std::to_string(GetCurrentProcessId()) + "_" +
-                                                std::to_string(gen++) + ".dll")).string();
+            dll = (fs::path(pb.instance_dir) / (stem + "_" + std::to_string(process_number()) + "_" +
+                                                std::to_string(gen++) + kLibrary)).string();
             fs::copy_file(pre, dll, fs::copy_options::overwrite_existing, ec);
             if (ec) { err = "cannot prepare " + rel + ": " + ec.message(); return false; }
             spdlog::info("[script] '{}' built for this game", rel);
@@ -228,21 +225,21 @@ bool build_cpp_script(const std::string& source_path, std::string& dll, std::str
 
         // Fresh dll per compile — loaded DLLs are locked, so never overwrite.
         dll = "script_cache/" + stem + "_" +
-                                 std::to_string(GetCurrentProcessId()) + "_" + std::to_string(gen++) + ".dll";
+                                 std::to_string(process_number()) + "_" + std::to_string(gen++) + kLibrary;
 
         const std::string compiler = script_compiler();
         // Hash the preprocessed translation unit. GCC resolves nested includes,
         // conditionals and SDK headers exactly as it will for the real build.
         // Each instance still loads a private DLL (scripts can have globals).
-        const std::string options = " -std=c++17 -O2 -shared ";
-        const std::string prefix = "\"" + compiler + "\"" + options;
+        const std::string options = build_options(compiler);
+        const std::string prefix = in_quotes(compiler) + options;
         const fs::path preprocessed = dll + ".ii";
         struct TempFile {
             fs::path path;
             ~TempFile() { std::error_code ignored; fs::remove(path, ignored); }
         } cleanup{preprocessed};
-        const std::string preprocess = prefix + "-E \"" + source_path + "\" -o \"" +
-                                       preprocessed.string() + "\"" + include_folders(source_path);
+        const std::string preprocess = prefix + "-E " + in_quotes(source_path) + " -o " +
+                                       in_quotes(preprocessed.string()) + include_folders(source_path);
         std::string output;
         if (run_capture(preprocess, output) != 0) {
             err = "preprocessing failed: " + output.substr(0, 600);
@@ -253,12 +250,9 @@ bool build_cpp_script(const std::string& source_path, std::string& dll, std::str
             for (size_t i = 0; i < length; ++i)
                 digest = (digest ^ static_cast<unsigned char>(data[i])) * 1099511628211ull;
         };
-        // SearchPath also resolves an unqualified compiler from PATH.
-        char resolved[MAX_PATH]{};
-        SearchPathA(nullptr, compiler.c_str(), ".exe", MAX_PATH, resolved, nullptr);
-        const fs::path tool = resolved[0] ? resolved : compiler;
+        const fs::path tool = program_file(compiler);
         auto stamp = fs::last_write_time(tool, ec).time_since_epoch().count();
-        const std::string identity = tool.string() + options + std::to_string(stamp);
+        const std::string identity = tool.string() + options + std::to_string(static_cast<long long>(stamp));
         hash(identity.data(), identity.size());
         std::ifstream input(preprocessed, std::ios::binary);
         std::array<char, 16384> buffer;
@@ -268,12 +262,12 @@ bool build_cpp_script(const std::string& source_path, std::string& dll, std::str
         }
         if (!input.eof()) { err = "cannot read preprocessed script"; return false; }
         input.close();
-        const fs::path cached = fs::path("script_cache") / ("compiled_" + std::to_string(digest) + ".dll");
+        const fs::path cached = fs::path("script_cache") / ("compiled_" + std::to_string(digest) + kLibrary);
         if (fs::copy_file(cached, dll, fs::copy_options::overwrite_existing, ec)) {
             spdlog::info("[script] reused compiled '{}'", source_path);
         } else {
             spdlog::info("[script] compiling '{}' -> {}", source_path, dll);
-            const std::string build = prefix + "-o \"" + dll + "\" \"" + preprocessed.string() + "\"";
+            const std::string build = prefix + "-o " + in_quotes(dll) + " " + in_quotes(preprocessed.string());
             if (run_capture(build, output) != 0) {
                 err = "compile failed: " + output.substr(0, 600);
                 return false;
@@ -289,7 +283,7 @@ bool build_cpp_script(const std::string& source_path, std::string& dll, std::str
 
 class CppHost final : public ScriptHost {
 public:
-    const char* language() const override { return "C++ (g++ dll)"; }
+    const char* language() const override { return "C++ (g++)"; }
 
     std::unique_ptr<ScriptInstance> create(const std::string& source_path,
                                            const ScriptApi* api,
@@ -297,16 +291,12 @@ public:
         std::string dll;
         if (!build_cpp_script(source_path,dll,err)) return nullptr;
         if (schizo::playtest::Chance::same_each_time()) std::srand(static_cast<unsigned>(schizo::playtest::Chance::next()));
-        HMODULE mod = LoadLibraryA(dll.c_str());
-        if (!mod) {
-            err = "LoadLibrary failed (err " +
-                  std::to_string(static_cast<unsigned long>(GetLastError())) + ")";
-            return nullptr;
-        }
-        auto s = reinterpret_cast<StartFn>(GetProcAddress(mod, "on_start"));
-        auto u = reinterpret_cast<UpdateFn>(GetProcAddress(mod, "on_update"));
+        const Library mod = open_library(dll, err);
+        if (!mod) return nullptr;
+        auto s = reinterpret_cast<StartFn>(find_in(mod, "on_start"));
+        auto u = reinterpret_cast<UpdateFn>(find_in(mod, "on_update"));
         if (!s && !u) {
-            FreeLibrary(mod);
+            close_library(mod);
             err = "script exports neither on_start nor on_update "
                   "(use SCHIZO_SCRIPT from schizo_script.h)";
             return nullptr;
@@ -322,11 +312,10 @@ bool export_cpp_script(const std::string& rel_source, const std::string& out_dll
     std::error_code ec;
     if (!fs::is_regular_file(rel_source, ec)) { error = "cannot open " + rel_source; return false; }
     fs::create_directories(fs::path(out_dll).parent_path(), ec);
-    // -static: the C++ runtime inside the DLL, so it depends on nothing but
-    // Windows (the compiler's own runtime DLLs are not the engine's). -s: no
-    // symbols in a shipped game.
-    const std::string cmd = "\"" + script_compiler() + "\" -std=c++17 -O2 -shared -static -s -o \"" + out_dll + "\" \"" +
-                            rel_source + "\"" + include_folders(rel_source);
+    // -s: no symbols in a shipped game.
+    const std::string compiler = script_compiler();
+    const std::string cmd = in_quotes(compiler) + build_options(compiler) + kForGame + " -s -o " + in_quotes(out_dll) + " " +
+                            in_quotes(rel_source) + include_folders(rel_source);
     std::string output;
     if (run_capture(cmd, output) != 0 || !fs::is_regular_file(out_dll, ec)) {
         error = output.empty() ? std::string("the compiler did not run (is g++ installed? GWS_SCRIPT_CXX names it)")
@@ -345,16 +334,5 @@ bool prepare_cpp_script(const std::string& path,std::string& error) {
 }
 
 std::unique_ptr<ScriptHost> make_cpp_host() { return std::make_unique<CppHost>(); }
-
-#else  // !_WIN32
-
-bool prepare_cpp_script(const std::string&,std::string&) { return true; }
-bool export_cpp_script(const std::string&, const std::string&, std::string& error) {
-    error = "C++ scripts are built for Windows games only";
-    return false;
-}
-std::unique_ptr<ScriptHost> make_cpp_host() { return nullptr; }
-
-#endif
 
 }  // namespace schizo::editor

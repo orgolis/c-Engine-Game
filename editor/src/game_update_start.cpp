@@ -5,6 +5,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -16,6 +17,16 @@
 #endif
 #include <windows.h>
 #include <shlobj.h>
+#else
+#include "linux_ask.h"
+
+#include <unistd.h>
+
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
 #endif
 
 namespace schizo::editor {
@@ -75,6 +86,30 @@ bool start_again() {
     CloseHandle(pi.hProcess);
     return true;
 }
+#else
+/// This program with what it was called with. The path is asked before the update: afterwards the
+/// running one is the old file, which was moved aside.
+struct Again {
+    std::string              program;
+    std::vector<std::string> said;
+    Again() {
+        std::error_code ec;
+        program = std::filesystem::read_symlink("/proc/self/exe", ec).string();
+        std::ifstream in("/proc/self/cmdline", std::ios::binary);
+        const std::string all((std::istreambuf_iterator<char>(in)), {});
+        for (size_t at = 0; at < all.size();) {
+            const size_t end = std::min(all.find('\0', at), all.size());
+            said.push_back(all.substr(at, end - at));
+            at = end + 1;
+        }
+    }
+    void start() {                   // returns only when it did not work
+        std::vector<char*> words;
+        for (std::string& w : said) words.push_back(w.data());
+        words.push_back(nullptr);
+        if (!program.empty() && !said.empty()) execv(program.c_str(), words.data());
+    }
+};
 #endif
 
 }  // namespace
@@ -88,6 +123,9 @@ bool update_game_at_start(const std::filesystem::path& game_dir, const std::stri
     for (std::filesystem::directory_iterator it(game_dir, ec), end; !ec && it != end; it.increment(ec))
         waiting |= it->path().extension() == gu::kUpdateEnding || it->path().filename() == gu::kStageFolder;
     if (!waiting) return false;
+#ifndef _WIN32
+    Again again;
+#endif
 #ifdef _WIN32
     if (!quiet) {
         Shown shown(title);
@@ -99,6 +137,8 @@ bool update_game_at_start(const std::filesystem::path& game_dir, const std::stri
         spdlog::warn("[update] {}", done.problem);
 #ifdef _WIN32
         if (!quiet) MessageBoxW(nullptr, wide(done.problem).c_str(), wide(title).c_str(), MB_OK | MB_ICONINFORMATION);
+#else
+        if (!quiet) linux_ask::tell(title, done.problem);
 #endif
     }
     if (done.count == 0) return false;
@@ -106,6 +146,12 @@ bool update_game_at_start(const std::filesystem::path& game_dir, const std::stri
 #ifdef _WIN32
     if (!quiet && !start_again())
         MessageBoxW(nullptr, wide(system_words("The update is in. Start the game again.", "Das Update ist eingespielt. Starte das Spiel noch einmal.")).c_str(), wide(title).c_str(), MB_OK | MB_ICONINFORMATION);
+#else
+    if (!quiet) {
+        spdlog::default_logger()->flush();
+        again.start();
+        linux_ask::tell(title, system_words("The update is in. Start the game again.", "Das Update ist eingespielt. Starte das Spiel noch einmal."));
+    }
 #endif
     return true;
 }

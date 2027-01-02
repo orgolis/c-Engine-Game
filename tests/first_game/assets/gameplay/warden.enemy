@@ -1,0 +1,12 @@
+enemy warden
+  name Warden
+  sight 14 120        # sees 14 metres far
+  hearing 20
+  speed 4
+  patrol 12           # wanders about within 12 metres
+  leash 60
+  attack claw
+  range 2
+  health 200
+  tag team.enemy
+end

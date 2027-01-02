@@ -1,0 +1,5 @@
+# GameWorldshaper project file
+name = Five Crystals
+engine_version = 0.9.74
+default_scene = scenes/main.scene
+features = Animation,Terrain

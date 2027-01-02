@@ -40,6 +40,11 @@
 #if defined(_WIN32)
 #  define WIN32_LEAN_AND_MEAN
 #  include <windows.h>
+#else
+#  include <signal.h>
+#  include <sys/syscall.h>
+#  include <sys/wait.h>
+#  include <unistd.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -63,12 +68,14 @@ static int child_crash(const std::string& type, const std::string& dir) {
     if (type == "segv")  { volatile int* p = nullptr; *p = 42; }
     else if (type == "abort") { std::abort(); }
     else if (type == "throw") { throw std::runtime_error("boom from crash_check"); }
-#if defined(_WIN32)
     else if (type == "worker") {
+#if defined(_WIN32)
         spdlog::info("the main thread is {}", GetCurrentThreadId());
+#else
+        spdlog::info("the main thread is {}", syscall(SYS_gettid));
+#endif
         std::thread([] { volatile int* p = nullptr; *p = 42; }).join();
     }
-#endif
     return 0;  // unreachable if the crash + handler worked
 }
 
@@ -137,6 +144,7 @@ static int child_hang(const std::string& mode, const std::string& dir) {
         for (auto& t : threads) t.join();
         return 0;
     }
+    std::thread([] { std::this_thread::sleep_for(std::chrono::minutes(5)); }).detach();   // another thread for the report
     gws::diag::install_hang_watchdog(1.0);
     gws::diag::hang_heartbeat();
     for (int i = 0; i < 40; ++i) gws::diag::hang_heartbeat();     // past the start, which may take longer
@@ -159,7 +167,10 @@ static int child_hang(const std::string& mode, const std::string& dir) {
     return 0;
 }
 
+// The system's words for starting a program, waiting for it, and finding itself.
 #if defined(_WIN32)
+using Process = HANDLE;
+static unsigned long number_of(Process p) { return GetProcessId(p); }
 static HANDLE spawn(const std::string& exe, const std::string& args) {
     std::string cmd = "\"" + exe + "\" " + args;
     std::vector<char> buf(cmd.begin(), cmd.end()); buf.push_back('\0');
@@ -183,6 +194,58 @@ static std::string self_path() {
     char b[MAX_PATH]; DWORD n = GetModuleFileNameA(nullptr, b, MAX_PATH);
     return std::string(b, n);
 }
+// addr2line's command, or nothing when it is not on this computer.
+static std::string addr2line(const std::string& arguments) {
+    std::string tool;
+    char buf[MAX_PATH] = {};
+    if (SearchPathA(nullptr, "addr2line.exe", nullptr, MAX_PATH, buf, nullptr)) tool = buf;
+    else if (fs::exists("C:/Strawberry/c/bin/addr2line.exe")) tool = "C:/Strawberry/c/bin/addr2line.exe";
+    // (cmd takes one pair of quotes off a command that starts with one)
+    return tool.empty() ? tool : "\"\"" + tool + "\" " + arguments + "\"";
+}
+// What every stack of a whole report ends with: where the system starts a thread.
+static bool is_whole(const std::string& stack) { return stack.find("BaseThreadInitThunk") != std::string::npos; }
+#else
+using Process = pid_t;
+static unsigned long number_of(Process p) { return static_cast<unsigned long>(p); }
+static Process spawn(const std::string& exe, const std::string& args) {
+    const std::string cmd = "exec \"" + exe + "\" " + args + " 2>/dev/null";
+    const pid_t child = fork();
+    if (child == 0) {
+        execl("/bin/sh", "sh", "-c", cmd.c_str(), static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    return child;
+}
+static bool ends(Process process) {
+    if (process <= 0) return false;
+    for (int i = 0; i < 9000; ++i) {
+        if (waitpid(process, nullptr, WNOHANG) == process) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    kill(process, SIGKILL);
+    waitpid(process, nullptr, 0);
+    return false;
+}
+static std::string self_path() {
+    std::error_code ec;
+    return fs::read_symlink("/proc/self/exe", ec).string();
+}
+static std::string addr2line(const std::string& arguments) {
+    return std::system("command -v addr2line >/dev/null 2>&1") == 0 ? "addr2line " + arguments : std::string();
+}
+// The main thread's ends in the program's own start, called by the C library; any other in the library.
+static bool is_whole(const std::string& stack) {
+    std::vector<std::string> frames;
+    for (size_t at = stack.find("\n#"); at != std::string::npos; at = stack.find("\n#", at + 1))
+        frames.push_back(stack.substr(at + 1, stack.find('\n', at + 1) - at - 1));
+    for (size_t i = frames.size() > 2 ? frames.size() - 2 : 0; i < frames.size(); ++i)
+        if (frames[i].find("libc.so") != std::string::npos) return true;
+    return false;
+}
+#define _popen popen
+#define _pclose pclose
+#endif
 
 // The addresses of a report's (first) line "addr2line -f -C -e <program> <addresses>".
 static std::string reported_addresses(const fs::path& report, const std::string& program) {
@@ -196,14 +259,9 @@ static std::string reported_addresses(const fs::path& report, const std::string&
 // What addr2line says about them: a line with the function, one with the place,
 // for each address. Empty when there is no addr2line on this computer.
 static std::vector<std::string> name_addresses(const std::string& exe, const std::string& addresses) {
-    std::string tool;
-    char buf[MAX_PATH] = {};
-    if (SearchPathA(nullptr, "addr2line.exe", nullptr, MAX_PATH, buf, nullptr)) tool = buf;
-    else if (fs::exists("C:/Strawberry/c/bin/addr2line.exe")) tool = "C:/Strawberry/c/bin/addr2line.exe";
     std::vector<std::string> lines;
-    if (tool.empty()) return lines;
-    // (cmd takes one pair of quotes off a command that starts with one)
-    const std::string cmd = "\"\"" + tool + "\" -f -C -e \"" + exe + "\" " + addresses + "\"";
+    const std::string cmd = addr2line("-f -C -e \"" + exe + "\" " + addresses);
+    if (cmd.empty()) return lines;
     if (FILE* p = _popen(cmd.c_str(), "r")) {
         char line[1024];
         while (std::fgets(line, sizeof line, p)) {
@@ -215,7 +273,6 @@ static std::vector<std::string> name_addresses(const std::string& exe, const std
     }
     return lines;
 }
-#endif
 
 static std::string read_all(const fs::path& p) {
     std::ifstream f(p);
@@ -303,11 +360,10 @@ int main(int argc, char** argv) {
     }
 
     // ---- 2) child processes: each crash type leaves a report ----------------
-#if defined(_WIN32)
     const std::string self = self_path();
     // All children run side by side; their results are read one after the other.
     const std::vector<const char*> crashes = {"segv", "abort", "throw", "worker"}, hangs = {"idle", "stall", "busy", "load", "stuck"};
-    std::vector<HANDLE> crashing, hanging;
+    std::vector<Process> crashing, hanging;
     const auto start = [&](const char* mode, const std::string& type, const std::string& folder) {
         fs::create_directories(base / folder, ec);
         return spawn(self, std::string(mode) + " " + type + " \"" + (base / folder).string() + "\"");
@@ -318,7 +374,7 @@ int main(int argc, char** argv) {
         const char* type = crashes[i];
         const fs::path d = base / type;
         std::printf("  child that crashes (%s)\n", type);
-        const std::string number = std::to_string(GetProcessId(crashing[i]));
+        const std::string number = std::to_string(number_of(crashing[i]));
         ends(crashing[i]);
 
         bool report = false;
@@ -361,18 +417,14 @@ int main(int argc, char** argv) {
             }
         }
     }
-#else
-    std::printf("  (child-process crash tests are Windows-only — skipped)\n");
-#endif
 
     // ---- 3) two processes must not share one log file -----------------------
-#if defined(_WIN32)
     {
         fs::path d = base / "lograce";
         fs::create_directories(d, ec);
         std::printf("  spawning two concurrent loggers...\n");
-        HANDLE ha = spawn(self, "--logspam \"" + d.string() + "\" A");
-        HANDLE hb = spawn(self, "--logspam \"" + d.string() + "\" B");
+        Process ha = spawn(self, "--logspam \"" + d.string() + "\" A");
+        Process hb = spawn(self, "--logspam \"" + d.string() + "\" B");
         ends(ha);
         ends(hb);
 
@@ -398,10 +450,8 @@ int main(int argc, char** argv) {
         check("no torn writes across either log", torn == 0);
         check("neither log carries both processes' lines", mixed == 0);
     }
-#endif
 
     // ---- 4) the hang watchdog: a wait for the window is not a hang -----------
-#if defined(_WIN32)
     for (size_t i = 0; i < hangs.size(); ++i) {
         const std::string mode = hangs[i];
         const bool ended = ends(hanging[i]);
@@ -432,7 +482,7 @@ int main(int argc, char** argv) {
                 const std::string stack = text.substr(at, next == std::string::npos ? next : next - at);
                 ++stacks;
                 main_thread += stack.rfind(head + "hung thread", 0) == 0;
-                whole += stack.find("BaseThreadInitThunk") != std::string::npos;
+                whole += is_whole(stack);
                 at = next;
             }
         }
@@ -440,7 +490,6 @@ int main(int argc, char** argv) {
         check("  three stacks of the main thread, and what the others did", main_thread == 3 * reports.size() && stacks > main_thread);
         check("  every stack is whole", stacks > 0 && whole == stacks);
     }
-#endif
 
     fs::remove_all(base, ec);
     std::printf("crash_check: %s\n", fails == 0 ? "ALL OK" : "FAILED");

@@ -1,0 +1,5 @@
+ui modal pause cover layer=20
+panel  id=back  anchor=fill color=0.02,0.03,0.06,0.9
+label  id=title anchor=center x=0 y=-180 w=1200 h=120 text="Five Crystals" size=92 align=center
+button id=start anchor=center x=0 y=0   w=360 h=70 text="Start" size=30
+button id=quit  anchor=center x=0 y=90  w=360 h=70 text="Quit"  size=30

@@ -1,0 +1,8 @@
+ability claw
+  name Claw
+  cooldown 1.2
+  cast 0.3
+  target aimed
+  range 3
+  damage 20 physical
+end

@@ -224,6 +224,15 @@ std::string read_file(const fs::path& p) {
 /// Exchanges the files as `<stage>/ready` says. A file of a running program cannot be written
 /// over, but moved aside. Each step is done or not done, so it can go on after an interruption.
 bool exchange(const fs::path& game, std::string& error) {
+    // Linux starts only what may be started: those of the file it replaces, and a new program gets them.
+    const auto rights_of = [](const fs::path& old, const fs::path& fresh) {
+        std::error_code none;
+        if (fs::exists(old, none)) return fs::status(old, none).permissions();
+        char begin[4] = {};
+        std::ifstream(fresh, std::ios::binary).read(begin, 4);
+        const auto own = fs::status(fresh, none).permissions();
+        return std::string_view(begin, 4) == "\x7f" "ELF" ? own | fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec : own;
+    };
     const fs::path stage = game / kStageFolder;
     const std::string ready = read_file(stage / "ready");
     std::error_code ec;
@@ -240,6 +249,7 @@ bool exchange(const fs::path& game, std::string& error) {
         const std::string rel(line);
         const fs::path to = game / path_of(rel), aside = stage / "old" / std::to_string(n), from = stage / "new" / index;
         if (put && !fs::exists(from, ec)) continue;                          // done before
+        if (put) fs::permissions(from, rights_of(to, from), ec);
         if (fs::exists(to, ec)) {
             fs::remove(aside, ec);
             fs::rename(to, aside, ec);

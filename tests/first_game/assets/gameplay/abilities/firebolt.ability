@@ -1,0 +1,10 @@
+ability firebolt
+  name Firebolt
+  cost Mana 15
+  cooldown 1.5
+  cast 0.35
+  target aimed
+  range 35
+  damage 30 fire
+  vfx firebolt
+end

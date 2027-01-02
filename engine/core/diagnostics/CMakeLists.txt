@@ -20,6 +20,9 @@ target_link_libraries(gws_diagnostics PUBLIC
 # Windows: DbgHelp for StackWalk64 / SymFromAddr.
 if(WIN32)
     target_link_libraries(gws_diagnostics PUBLIC dbghelp)
+else()
+    target_sources(gws_diagnostics PRIVATE linux_stacks.cpp)
+    target_link_libraries(gws_diagnostics PUBLIC ${CMAKE_DL_LIBS})
 endif()
 
 target_compile_features(gws_diagnostics PUBLIC cxx_std_20)

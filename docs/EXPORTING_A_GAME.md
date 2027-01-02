@@ -185,22 +185,22 @@ exports a small project this way and reads the result back.
 
 ## Linux
 
-The Linux editor exports a Linux game and, through a cross compiler, a Windows
-one -- from **Project > Export Game...**, choosing `Linux`, `Windows` or both:
+The Linux editor exports as the Windows one does: the same window, settings, scripts built ahead,
+small updates and crash reports. What comes out is a game for Linux:
 
-- `MyGame-linux-x86_64.run` -- one self-extracting file: `chmod +x` it and run it. With
-  `--licenses` it prints the licences of the engine and of what the engine contains.
-- `MyGame-windows-x86_64.zip`. The first Windows export downloads a pinned
-  portable llvm-mingw compiler (about 84 MB) into `build/toolchains`.
+- a folder with `The Beacon.x86_64` in it, which is what your players start, and
+- `The Beacon-1.2.0-linux-x86_64.tar.gz` to share. (A `.zip` would lose that the program may be started.)
 
-From a terminal:
+It runs where the editor does: a Linux with glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40, Arch) and a
+Vulkan 1.3 driver. The question about a crash report and messages about an update come through `zenity` or
+`kdialog`; with neither on the computer, nobody is asked and nothing is sent.
+
+**A Windows game from Linux:** the button **A Windows game too...** in the same window, or from a terminal
 
 ```bash
-tools/export_game_linux.sh "/path/to/MyGame/project.schizo" "/path/to/exports/MyGame-linux"
 tools/export_game_windows_cross.sh "/path/to/MyGame/project.schizo" "/path/to/exports/MyGame-windows"
 ```
 
-These scripts start the game at the scene that is open in the editor (they
-save it as the project's default scene), and do not yet read
-`config/export.ini`, build scripts ahead, or leave out the patterns above:
-the Windows exporter is the complete one.
+The first one downloads a pinned portable compiler (about 84 MB) into `build/toolchains`. This way has less than
+the exporter: it reads no `config/export.ini`, builds no scripts ahead, makes no updates, and starts at the scene
+that is open in the editor. For a game you mean to publish on Windows, export on Windows.

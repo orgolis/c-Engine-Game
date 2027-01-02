@@ -226,7 +226,7 @@ int main(int, char** argv) {
         check("plan: a left-out file a scene uses is warned about", warned);
         check("plan: the folder and the zip named from the title and version",
               p.folder == fs::path(s.output_dir) / "My Game" &&
-              p.archive == fs::path(s.output_dir) / "My Game-2.0-windows-x86_64.zip");
+              p.archive == fs::path(s.output_dir) / (std::string(gx::kSystem) == "Windows" ? "My Game-2.0-windows-x86_64.zip" : "My Game-2.0-linux-x86_64.tar.gz"));
         gx::Settings bad = s;
         bad.start_scene = "scenes/missing.scene";
         check("plan: a missing start scene is an error", !gx::make_plan(proj, "MyGame", "", bad).errors.empty());
@@ -235,15 +235,20 @@ int main(int, char** argv) {
         check("plan: exporting into the project is an error", !gx::make_plan(proj, "MyGame", "", bad).errors.empty());
     }
 
-#ifdef _WIN32
     // ---- the whole export -----------------------------------------------------
     {
+#ifdef _WIN32
+        const std::string library = ".dll";
+#else
+        const std::string library = ".so";
+#endif
+        const std::string program = std::string("My Game") + gx::kProgramEnding;
         const fs::path engine = root / "engine";
         const fs::path runtime = engine / "editor.exe";
         fs::create_directories(engine);
         fs::copy_file(fs::absolute(argv[0]).replace_extension(".exe"), runtime, fs::copy_options::overwrite_existing, ec);
         if (ec) fs::copy_file(fs::absolute(argv[0]), runtime, fs::copy_options::overwrite_existing, ec);
-        write(engine / "helper.dll", "MZ not really");
+        write(engine / ("helper" + library), "MZ not really");
         write(engine / "LICENSE", "licence");
         write(engine / "assets/scripts/schizo_script.h", "// api\n");
 
@@ -272,7 +277,7 @@ int main(int, char** argv) {
         check("export: succeeds", r.ok);
         const fs::path g = root / "out" / "My Game";
         check("export: the program, renamed, with the engine's files beside it",
-              fs::is_regular_file(g / "My Game.exe") && fs::is_regular_file(g / "helper.dll") &&
+              fs::is_regular_file(g / program) && fs::is_regular_file(g / ("helper" + library)) &&
               fs::is_regular_file(g / "game-export.marker") && fs::is_regular_file(g / "assets/scripts/schizo_script.h") &&
               fs::is_regular_file(g / "licenses/GameWorldshaper-LICENSE.txt") && fs::is_regular_file(g / "README.txt"));
         check("export: the project's game files, not the developer's",
@@ -289,12 +294,13 @@ int main(int, char** argv) {
               read(proj / "project.schizo").find("default_scene = scenes/main.scene") != std::string::npos);
         check("export: C++ scripts built through the callback into script_cache/prebuilt",
               built == std::vector<std::string>{"assets/scripts/boss.cpp"} &&
-              fs::is_regular_file(g / "project/script_cache/prebuilt/assets_scripts_boss.cpp.dll"));
+              fs::is_regular_file(g / ("project/script_cache/prebuilt/assets_scripts_boss.cpp" + library)));
         const gx::GameInfo gi = gx::game_info_from_text(read(g / "game.ini"));
         check("export: game.ini", gi.title == "My Game" && gi.version == "2.0" && gi.project_name == "MyGame" && gi.fullscreen);
         check("export: the window icon beside the program", fs::is_regular_file(g / "icon.bmp"));
         check("export: progress only goes forward, to the end", monotonic && last == 1.0f);
 
+#ifdef _WIN32
         HMODULE mod = LoadLibraryExW((g / "My Game.exe").wstring().c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
         const bool icon_in = mod && FindResourceW(mod, MAKEINTRESOURCEW(1), MAKEINTRESOURCEW(14)) != nullptr;
         const bool ver_in = mod && FindResourceW(mod, MAKEINTRESOURCEW(1), MAKEINTRESOURCEW(16)) != nullptr;
@@ -328,16 +334,23 @@ int main(int, char** argv) {
             for (uint16_t i = 0; i < nsec; ++i) no_debug &= exe[pe + 24 + optsz + 40 * i] != '/';
             check("export: no debug sections or symbol table in the game's program", no_debug);
         }
-        check("export: the .zip beside it", !r.archive.empty() && fs::is_regular_file(r.archive));
+#else
+        check("export: the program may be started", (fs::status(g / program).permissions() & fs::perms::owner_exec) != fs::perms::none);
+#endif
+        check("export: the archive beside it", !r.archive.empty() && fs::is_regular_file(r.archive));
         {
+            const fs::path list = root / "zip.txt";
+#ifdef _WIN32
             wchar_t sysdir[MAX_PATH]{};
             GetSystemDirectoryW(sysdir, MAX_PATH);
-            const fs::path list = root / "zip.txt";
             const std::wstring cmd = L"cmd /c \"\"" + (fs::path(sysdir) / L"tar.exe").wstring() + L"\" -tf \"" +
                                      r.archive.wstring() + L"\" > \"" + list.wstring() + L"\"\"";
             _wsystem(cmd.c_str());
+#else
+            check("export: tar reads the archive", std::system(("tar -tzf '" + r.archive.string() + "' > '" + list.string() + "'").c_str()) == 0);
+#endif
             const std::string l = read(list);
-            check("export: the .zip holds the game folder", l.find("My Game/My Game.exe") != std::string::npos &&
+            check("export: the archive holds the game folder", l.find("My Game/" + program) != std::string::npos &&
                                                              l.find("My Game/project/scenes/arena.scene") != std::string::npos);
         }
 
@@ -355,7 +368,7 @@ int main(int, char** argv) {
         // Again, over the first: replaced, not refused.
         write(g / "stale.txt", "from the first export");
         const gx::Result r2 = gx::run(rq);
-        check("export: a second export replaces the first", r2.ok && !fs::exists(g / "stale.txt") && fs::is_regular_file(g / "My Game.exe"));
+        check("export: a second export replaces the first", r2.ok && !fs::exists(g / "stale.txt") && fs::is_regular_file(g / program));
         // A folder of the same name that is not an export is never deleted.
         fs::remove_all(g, ec);
         write(g / "precious.txt", "mine");
@@ -370,7 +383,6 @@ int main(int, char** argv) {
               !r4.ok && r4.message.find("boss.cpp") != std::string::npos && !fs::exists(g) &&
               !fs::exists(root / "out" / "My Game.partial"));
     }
-#endif
 
     fs::remove_all(root, ec);
     std::printf("\nexport_check: %d passed, %d failed\n", g_pass, g_fail);

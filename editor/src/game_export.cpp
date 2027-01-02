@@ -25,15 +25,7 @@
 #include <thread>
 #include <unordered_set>
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
+#include "script_os.h"   // (and windows.h)
 
 namespace fs = std::filesystem;
 
@@ -492,7 +484,7 @@ Plan make_plan(const fs::path& project_dir, const std::string& project_name,
         if (outs.rfind(projs, 0) == 0)
             plan.errors.push_back("Export to a folder outside the project (the export would contain itself).");
         plan.folder = out / plan.game_name;
-        if (s.make_zip) plan.archive = out / (plan.game_name + "-" + file_name_for(plan.version) + "-windows-x86_64.zip");
+        if (s.make_zip) plan.archive = out / (plan.game_name + "-" + file_name_for(plan.version) + "-" + lower(kSystem) + "-x86_64" + kArchiveEnding);
         if (const fs::path before = gupdate::list_before(out, plan.game_name, file_name_for(plan.version)); !before.empty())
             plan.update_from = before.stem().string().substr(plan.game_name.size() + 1);
     }
@@ -840,8 +832,13 @@ bool embed_version(const fs::path&, const std::string&, const std::string&, cons
 bool set_windowed_program(const fs::path&, std::string& error) {
     error = "Windows programs only"; return false;
 }
-bool strip_debug_sections(const fs::path&, std::string& error) {
-    error = "Windows programs only"; return false;
+bool strip_debug_sections(const fs::path& exe, std::string& error) {
+    const fs::path tool = script_os::program_file("strip");
+    if (!tool.has_parent_path()) return true;      // (an engine that was installed has none in it)
+    std::string output;
+    if (script_os::run_capture("strip " + script_os::in_quotes(exe.string()), output) == 0) return true;
+    error = trim(output);
+    return false;
 }
 
 #endif
@@ -891,7 +888,17 @@ int run_hidden(const std::wstring& cmdline, std::string& output, const std::func
 }
 #endif
 
-[[maybe_unused]] bool copy_file_to(const fs::path& from, const fs::path& to, std::string& error) {
+/// What lies beside the engine's program and belongs to it.
+bool goes_with_program(const std::string& file) {
+    const std::string name = lower(file);
+#ifdef _WIN32
+    return ext_of(name) == ".dll" || name == "glslangvalidator.exe";
+#else
+    return name.find(".so") != std::string::npos || name == "glslangvalidator";
+#endif
+}
+
+bool copy_file_to(const fs::path& from, const fs::path& to, std::string& error) {
     std::error_code ec;
     fs::create_directories(to.parent_path(), ec);
     gws::platform::copy_over(from, to, ec);
@@ -899,7 +906,7 @@ int run_hidden(const std::wstring& cmdline, std::string& output, const std::func
     return true;
 }
 
-[[maybe_unused]] bool copy_tree(const fs::path& from, const fs::path& to, std::string& error) {
+bool copy_tree(const fs::path& from, const fs::path& to, std::string& error) {
     std::error_code ec;
     for (fs::recursive_directory_iterator it(from, ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code fec;
@@ -909,12 +916,12 @@ int run_hidden(const std::wstring& cmdline, std::string& output, const std::func
     return true;
 }
 
-[[maybe_unused]] bool has_marker(const fs::path& dir) {
+bool has_marker(const fs::path& dir) {
     std::error_code ec;
     return fs::is_regular_file(dir / kMarkerFile, ec);
 }
 
-[[maybe_unused]] std::string set_manifest_key(const std::string& text, const std::string& key, const std::string& value) {
+std::string set_manifest_key(const std::string& text, const std::string& key, const std::string& value) {
     std::istringstream in(text);
     std::ostringstream out;
     std::string line;
@@ -939,10 +946,6 @@ int run_hidden(const std::wstring& cmdline, std::string& output, const std::func
 Result run(const Request& r) {
     Result res;
     auto progress = [&](float f, const std::string& what) { if (r.progress) r.progress(std::clamp(f, 0.0f, 1.0f), what); };
-#ifndef _WIN32
-    res.message = "This exporter makes Windows games; on Linux, use the Linux exporter (tools/export_game_linux.sh).";
-    return res;
-#else
     progress(0.0f, "Checking the project");
     const Plan plan = make_plan(r.project_dir, r.project_name, r.default_scene, r.settings);
     res.warnings = plan.warnings;
@@ -984,7 +987,7 @@ Result run(const Request& r) {
         return res;
     };
     const fs::path proj_out = partial / "project";
-    const fs::path exe = partial / (plan.game_name + ".exe");
+    const fs::path exe = partial / (plan.game_name + kProgramEnding);
 
     // 1. Scripts, built for the game (0.02 .. 0.35).
     {
@@ -994,7 +997,7 @@ Result run(const Request& r) {
             for (const auto& rel : list) {
                 progress(0.02f + 0.33f * static_cast<float>(done) / std::max<size_t>(1, total),
                          "Building script " + rel);
-                const fs::path dst = proj_out / kPrebuiltDir / (prebuilt_key(rel) + (csharp ? "" : ".dll"));
+                const fs::path dst = proj_out / kPrebuiltDir / (prebuilt_key(rel) + (csharp ? "" : script_os::kLibrary));
                 std::error_code cec;
                 fs::create_directories(csharp ? dst : dst.parent_path(), cec);
                 std::string err;
@@ -1016,8 +1019,7 @@ Result run(const Request& r) {
         if (!copy_file_to(r.runtime_exe, exe, err)) return fail(err);
         const fs::path rt_dir = r.runtime_exe.parent_path();
         for (fs::directory_iterator it(rt_dir, ec), end; !ec && it != end; it.increment(ec)) {
-            const std::string name = lower(it->path().filename().string());
-            if (it->is_regular_file() && (ext_of(name) == ".dll" || name == "glslangvalidator.exe"))
+            if (it->is_regular_file() && goes_with_program(it->path().filename().string()))
                 if (!copy_file_to(it->path(), partial / it->path().filename(), err)) return fail(err);
         }
         const fs::path scripts = r.engine_root / "assets" / "scripts";
@@ -1070,16 +1072,20 @@ Result run(const Request& r) {
             int w = 0, h = 0;
             std::vector<uint8_t> rgba;
             if (image_rgba(ip, rgba, w, h)) {
+#ifdef _WIN32
                 if (!with_retries([&] { return embed_icon(exe, rgba, w, h, err); }))
                     res.warnings.push_back("The icon could not be put into the program: " + err);
+#endif
                 std::string cerr;
                 if (!copy_file_to(ip, partial / ("icon" + lower(ip.extension().string())), cerr))
                     res.warnings.push_back("The window icon was not copied: " + cerr);
             }
         }
+#ifdef _WIN32
         if (!with_retries([&] { return embed_version(exe, plan.title, plan.version, plan.game_name + ".exe", err); }))
             res.warnings.push_back("Version information could not be put into the program: " + err);
         if (!with_retries([&] { return set_windowed_program(exe, err); })) res.warnings.push_back("The program still opens a console window: " + err);
+#endif
     }
 
     // 5. What the player reads (0.78 .. 0.80).
@@ -1095,10 +1101,15 @@ Result run(const Request& r) {
         if (!write_text(partial / kGameInfoFile, game_info_to_text(gi))) return fail("Cannot write game.ini");
         std::ostringstream rd;
         rd << plan.title << " " << plan.version << "\n\n"
-           << "Start: " << plan.game_name << ".exe (keep it in this folder with the other files).\n"
+           << "Start: " << plan.game_name << kProgramEnding << " (keep it in this folder with the other files).\n"
            << "Full screen: F11 or Alt+Enter switches between full screen and a window.\n"
+#ifdef _WIN32
            << "Your settings and saves: %APPDATA%\\GameWorldshaper\\games\\" << r.project_name << "\\\n\n"
            << "Needs: 64-bit Windows 10 or 11 and a graphics card with Vulkan.\n";
+#else
+           << "Your settings and saves: ~/.config/gameworldshaper/games/" << r.project_name << "/\n\n"
+           << "Needs: 64-bit Linux (Ubuntu 24.04, Debian 13, Fedora 40, SteamOS 3.7 or newer) and a graphics card with Vulkan.\n";
+#endif
         if (!plan.csharp_scripts.empty()) rd << "Also needs: the .NET 9 runtime (https://dotnet.microsoft.com/download).\n";
         rd << "\nMade with GameWorldshaper " << r.engine_version << " -- licences in the licenses folder.\n";
         if (!plan.credits.empty()) rd << "Who made what is in it: CREDITS.txt.\n";
@@ -1115,29 +1126,31 @@ Result run(const Request& r) {
     with_retries([&] { ec.clear(); fs::rename(partial, final_dir, ec); return !ec; });
     if (ec) return fail("Cannot rename the export folder: " + ec.message());
     res.folder = final_dir;
-    res.exe = final_dir / (plan.game_name + ".exe");
+    res.exe = final_dir / (plan.game_name + kProgramEnding);
 
     // 7. The zip (0.80 .. 0.94).
     if (r.settings.make_zip && !plan.archive.empty()) {
-        progress(0.80f, "Packing the .zip");
+        const std::string packing = std::string("Packing the ") + kArchiveEnding;
+        progress(0.80f, packing);
         fs::remove(plan.archive, ec);
         uint64_t folder_bytes = 0;
         for (fs::recursive_directory_iterator it(final_dir, ec), end; !ec && it != end; it.increment(ec)) {
             std::error_code fec;
             if (it->is_regular_file(fec)) folder_bytes += it->file_size(fec);
         }
-        wchar_t sysdir[MAX_PATH]{};
-        GetSystemDirectoryW(sysdir, MAX_PATH);
-        const fs::path tar = fs::path(sysdir) / L"tar.exe";
         std::string output;
         auto tick = [&] {
             std::error_code zec;
             const uint64_t z = fs::exists(plan.archive, zec) ? fs::file_size(plan.archive, zec) : 0;
             // A packed game is roughly half its size; never claim to be done early.
             progress(0.80f + 0.14f * std::min(1.0f, static_cast<float>(z) / std::max<uint64_t>(1, folder_bytes / 2)),
-                     "Packing the .zip (" + human_size(z) + ")");
+                     packing + " (" + human_size(z) + ")");
         };
         int code = -1;
+#ifdef _WIN32
+        wchar_t sysdir[MAX_PATH]{};
+        GetSystemDirectoryW(sysdir, MAX_PATH);
+        const fs::path tar = fs::path(sysdir) / L"tar.exe";
         if (fs::is_regular_file(tar, ec)) {
             const std::wstring cmd = L"\"" + tar.wstring() + L"\" -a -c -f \"" + plan.archive.wstring() +
                                      L"\" -C \"" + out.wstring() + L"\" \"" + final_dir.filename().wstring() + L"\"";
@@ -1150,8 +1163,22 @@ Result run(const Request& r) {
                                      final_dir.wstring() + L"' -DestinationPath '" + plan.archive.wstring() + L"'\"";
             code = run_hidden(cmd, output, tick);
         }
+#else
+        using script_os::in_quotes;
+        std::atomic<bool> over{false};
+        std::thread tar([&] {
+            code = script_os::run_capture("tar -czf " + in_quotes(plan.archive.string()) + " -C " + in_quotes(out.string()) + " " +
+                                          in_quotes(final_dir.filename().string()), output);
+            over = true;
+        });
+        for (int i = 0; !over; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            if (i % 10 == 9) tick();
+        }
+        tar.join();
+#endif
         if (code != 0 || !fs::is_regular_file(plan.archive, ec)) {
-            res.warnings.push_back("The .zip could not be made (the game folder is complete): " + trim(output));
+            res.warnings.push_back(std::string("The ") + kArchiveEnding + " could not be made (the game folder is complete): " + trim(output));
         } else {
             res.archive = plan.archive;
         }
@@ -1200,7 +1227,6 @@ Result run(const Request& r) {
     m << ".";
     res.message = m.str();
     return res;
-#endif
 }
 
 }  // namespace schizo::editor::gexport

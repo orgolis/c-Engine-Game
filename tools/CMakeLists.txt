@@ -392,6 +392,15 @@ if(MINGW)
     target_link_options(trace_check PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
+# watch_check: a program is looked at from another one (watch.h): the code, a capture that
+# arrives whole, one viewer at a time, and recording as it was before when the viewer leaves.
+add_executable(watch_check watch_check/main.cpp)
+target_link_libraries(watch_check PRIVATE gws_trace)
+target_compile_features(watch_check PRIVATE cxx_std_20)
+if(MINGW)
+    target_link_options(watch_check PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
 # scenario_run: render a project's scenarios (scenarios/*.scenario: a scene, a
 # camera, frames, switches) with the editor and compare each to its baseline --
 # the viewport pixel by pixel, every zone's cost, the errors in the log -- with
@@ -1007,7 +1016,7 @@ endif()
 # transport + replication + Jolt physics at a fixed tick, no renderer/audio).
 # Deployable binary.
 add_executable(dedicated_server dedicated_server/main.cpp)
-target_link_libraries(dedicated_server PRIVATE network gws_ecs gws_serialization gws_physics)
+target_link_libraries(dedicated_server PRIVATE network gws_ecs gws_serialization gws_physics gws_trace gws_memhook)
 target_compile_features(dedicated_server PRIVATE cxx_std_20)
 if(MINGW)
     target_link_options(dedicated_server PRIVATE -static -static-libgcc -static-libstdc++)

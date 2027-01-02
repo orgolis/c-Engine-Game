@@ -107,9 +107,10 @@ jobs:
               (glslangValidator on PATH).
             - Optional: zenity or kdialog, for the folder picker.
 
-          Not yet on Linux: C++ and C# scripting (Python works), crash-report
-          stack traces, and installing this package through the Hub. Extract
-          it anywhere and run ./editor.
+            - Optional: g++ for scripts in C++, the .NET SDK for scripts in C#.
+              Python scripts need nothing.
+
+          Extract it anywhere and run ./editor, or let the Hub install it.
 
           Your files go to ~/.config/gameworldshaper (settings),
           ~/.cache/gameworldshaper (shader pipeline cache) and
@@ -131,7 +132,7 @@ jobs:
             echo "::error::the packaged editor links a library that is not installed"; exit 1
           fi
           # The executable bit survived staging.
-          for exe in editor gws headless projectctl docgen assetcook worldgen lobby_server scenario_run tools/export_game_linux.sh; do
+          for exe in editor gws headless projectctl docgen assetcook worldgen lobby_server scenario_run tools/export_game_windows_cross.sh; do
             [ -x "$exe" ] || { echo "::error::$exe is not executable"; exit 1; }
           done
           # The binary reports the version it is released under.
@@ -169,6 +170,53 @@ jobs:
           if grep -q 'exit\] clean' "$RUNNER_TEMP/editor-smoke.txt"; then verdict="clean exit"; else verdict="did NOT exit clean (rc=$rc)"; fi
           echo "editor --frames 30 on lavapipe: $verdict" >> "$GITHUB_STEP_SUMMARY"
           [ "$verdict" = "clean exit" ]
+
+      - name: Export a game and play it
+        # The game of docs/FIRST_GAME.md (tests/first_game) with a script in C++ and one in C# beside
+        # those in Python: exported by the packaged editor, started, its menu's Start pressed, and then
+        # brought to the next version with the small file the exporter makes for that.
+        # (An older tag built by hand does not have the project.)
+        run: |
+          set -o pipefail
+          if [ ! -d tests/first_game ]; then echo "not in this version"; exit 0; fi
+          editor="$PWD/stage/${{ steps.stage.outputs.name }}/editor"
+          project="$RUNNER_TEMP/first_game"; out="$RUNNER_TEMP/exported"; shots="$PWD/dist_pictures"
+          cp -r tests/first_game "$project"; mkdir -p "$out" "$shots"
+          "$editor" --project "$project/project.schizo" --export-game "$out" | tee "$RUNNER_TEMP/export.txt"
+          ls -la "$out" "$out/Five Crystals"
+          play() {
+            ( cd "$1" && GWS_TEST_UI="point:start@40,mouse:left@42" timeout 300 xvfb-run -a -s "-screen 0 1280x720x24" \
+              "./Five Crystals.x86_64" --frames "$2" --screenshot "$shots/$3.bmp" ) > "$RUNNER_TEMP/$3.txt" 2>&1 || true
+            tail -40 "$RUNNER_TEMP/$3.txt"
+          }
+          wants() { grep -q "$2" "$RUNNER_TEMP/$1.txt" && echo "- $3" >> "$GITHUB_STEP_SUMMARY" || { echo "::error title=exported game::$3: not seen"; bad=1; }; }
+          bad=0
+          echo "### A game exported on Linux, played there" >> "$GITHUB_STEP_SUMMARY"
+          play "$out/Five Crystals" 200 first
+          wants first 'lamp: hello from C++' 'its C++ script runs'
+          wants first 'sign: hello from C#'  'its C# script runs'
+          wants first 'exit\] clean'         'it ends by itself'
+          # The next version, and only what has changed.
+          cp -r "$out/Five Crystals" "$RUNNER_TEMP/at_the_player"
+          sed -i 's/^version = .*/version = 1.1.0/' "$project/config/export.ini"
+          sed -i 's/text="Five Crystals"/text="Six Crystals"/' "$project/ui/menu.ui"
+          "$editor" --project "$project/project.schizo" --export-game "$out" | tail -5
+          ls -la "$out"
+          cp "$out"/*.update "$RUNNER_TEMP/at_the_player/"
+          play "$RUNNER_TEMP/at_the_player" 30 update
+          wants update 'is version 1.1.0 now' 'the small update goes in'
+          play "$RUNNER_TEMP/at_the_player" 200 second
+          wants second 'exit\] clean' 'the updated game starts'
+          exit $bad
+
+      - name: Keep the exported game's pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: exported-game-linux
+          path: dist_pictures/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Compare its speed with the last release (informational)
         # The last release's editor and this one draw the scenes of tests/pictures

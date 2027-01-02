@@ -1,0 +1,17 @@
+weapon starter_rifle
+  name Rifle
+  fire auto
+  damage 18 kinetic
+  rpm 600
+  magazine 30
+  reload 1.8
+  spread 0.5
+  bloom 0.3 4 6
+  recoil 0.6 0.25
+  aim 0.7 0.35 0.15
+  range 150
+  tracer 3
+  impact 0.12
+  flash
+  ammo rifle_rounds
+end

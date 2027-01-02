@@ -152,8 +152,7 @@ int main(int argc, char** argv) {
           "the whole Apache License 2.0 and the whole GPL 3.0 stand in it");
 
     // Who makes packages and games. (export_check looks into a game that the Windows exporter has made.)
-    for (const char* maker : {"editor/CMakeLists.txt", ".github/workflows/package-linux.yml", "tools/export_game_linux.sh",
-                              "tools/export_game_windows_cross.sh"})
+    for (const char* maker : {"editor/CMakeLists.txt", ".github/workflows/package-linux.yml", "tools/export_game_windows_cross.sh"})
         check(text_of(root / maker).find("THIRD_PARTY_NOTICES.md") != std::string::npos, std::string(maker) + " sends it along");
 
     std::printf("\n%s notices_check\n", failures ? "FAIL" : "OK  ");

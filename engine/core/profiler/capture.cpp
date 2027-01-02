@@ -172,12 +172,17 @@ void finish_track(CapTrack& t) {
 }  // namespace
 
 bool load(const std::string& path, Capture& out, std::string* error) {
-    out = Capture{};
-    out.source = path;
-    auto fail = [&](const std::string& why) { if (error) *error = why; return false; };
     std::ifstream f(std::filesystem::path(reinterpret_cast<const char8_t*>(path.c_str())), std::ios::binary);
-    if (!f) return fail("cannot open " + path);
-    std::string buf((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (!f) { out = Capture{}; if (error) *error = "cannot open " + path; return false; }
+    const std::string buf((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    const bool ok = load_text(buf, out, error);
+    out.source = path;
+    return ok;
+}
+
+bool load_text(const std::string& buf, Capture& out, std::string* error) {
+    out = Capture{};
+    auto fail = [&](const std::string& why) { if (error) *error = why; return false; };
     Reader r(buf.data(), buf.data() + buf.size());
 
     std::map<uint32_t, std::string> cpu_names, gpu_names;
@@ -241,7 +246,7 @@ bool load(const std::string& path, Capture& out, std::string* error) {
             if (!r.value(ev)) return fail("bad JSON");
         }
     } while (r.eat(','));
-    if (out.frames.empty()) return fail("no frames in " + path);
+    if (out.frames.empty()) return fail("no frames in it");
 
     std::sort(out.frames.begin(), out.frames.end(), [](const CapFrame& a, const CapFrame& b) { return a.begin_us < b.begin_us; });
     const double base = out.frames.front().begin_us;
@@ -369,9 +374,11 @@ const char* cause_name(Cause c) {
 namespace {
 // The main thread's waits: for an earlier frame's GPU work, for a swapchain
 // image, for the display (frame pacing), in the present call.
+// (A dedicated server has no screen: it sleeps until its next step is due.)
+bool waits_for_next_step(const char* n) { return std::strcmp(n, "server.wait") == 0; }
 bool is_wait_zone(const char* n) {
     return std::strcmp(n, "wait_prev_frame_fence") == 0 || std::strcmp(n, "wait_for_display") == 0 ||
-           std::strcmp(n, "acquire_swapchain_image") == 0 || std::strcmp(n, "present") == 0;
+           std::strcmp(n, "acquire_swapchain_image") == 0 || std::strcmp(n, "present") == 0 || waits_for_next_step(n);
 }
 double overlap(double a0, double a1, double b0, double b1) { return std::max(0.0, std::min(a1, b1) - std::max(a0, b0)); }
 }  // namespace
@@ -479,7 +486,7 @@ std::vector<FrameVerdict> diagnose(const Capture& c) {
     if (!mt || nf < 8) return out;
 
     // Per frame: waits (clipped to the frame), work, and each zone's time.
-    std::vector<double> wait(nf, 0.0), work(nf, 0.0), dur(nf, 0.0);
+    std::vector<double> wait(nf, 0.0), work(nf, 0.0), dur(nf, 0.0), asleep(nf, 0.0);
     std::vector<std::vector<std::pair<double, double>>> wait_iv(nf);
     std::vector<std::unordered_map<const char*, double>> per(nf);
     for (const CapZone& z : mt->zones) {
@@ -489,6 +496,7 @@ std::vector<FrameVerdict> diagnose(const Capture& c) {
         if (is_wait_zone(z.name)) {
             const double a = std::max(z.start_us, f.begin_us), b = std::min(z.start_us + z.dur_us, f.begin_us + f.dur_us);
             if (b > a) { wait[static_cast<size_t>(fi)] += b - a; wait_iv[static_cast<size_t>(fi)].push_back({a, b}); }
+            if (b > a && waits_for_next_step(z.name)) asleep[static_cast<size_t>(fi)] += b - a;
         } else {
             per[static_cast<size_t>(fi)][z.name] += z.dur_us;
         }
@@ -570,6 +578,9 @@ std::vector<FrameVerdict> diagnose(const Capture& c) {
                 g += fmt("%s%s +%.2f ms", k ? ", " : "", grew[k].second, grew[k].first / 1000.0);
             v.text = fmt("CPU work %.1f ms (typical %.1f): %s -- %s", work[i] / 1000.0, med_work / 1000.0,
                          g.empty() ? "no zone grew (time outside zones)" : g.c_str(), hot_path(c, f0, f1).c_str());
+        } else if (asleep[i] >= 0.5 * wait[i]) {
+            v.cause = Cause::Outside;
+            v.text = fmt("outside the engine: asleep for %.1f ms until the next step was due -- the system woke it late", asleep[i] / 1000.0);
         } else if (gpu_in_wait >= 0.5 * wait[i]) {
             v.cause = Cause::GpuWork;
             std::unordered_map<const char*, double> in;

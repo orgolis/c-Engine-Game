@@ -1,0 +1,10 @@
+ability mend
+  name Mend
+  cost Mana 20
+  cooldown 12
+  cast 1.5
+  still
+  target self
+  self Health 40
+  vfx mend
+end

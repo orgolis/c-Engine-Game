@@ -384,7 +384,8 @@ int cmd_world(int argc, char** argv, bool json) {
 bool is_system_module(const std::string& m) {
     static const char* sys[] = { "ntdll", "kernel32", "kernelbase", "user32", "gdi32",
                                  "nvoglv", "amdvlk", "igdrcl", "vklayer", "vulkan-1",
-                                 "msvcrt", "ucrtbase", "combase", "win32u" };
+                                 "msvcrt", "ucrtbase", "combase", "win32u",
+                                 "libc.so", "libstdc++", "libgcc_s", "ld-linux", "linux-vdso", "libvulkan", "libm.so" };
     std::string lower;
     for (char c : m) lower += static_cast<char>(std::tolower(c));
     for (const char* s : sys)

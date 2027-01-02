@@ -1,0 +1,6 @@
+item rifle_rounds
+  name Rifle Rounds
+  kind material
+  max_stack 300
+  weight 0.01
+end

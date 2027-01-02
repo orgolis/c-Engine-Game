@@ -2,10 +2,14 @@
 // GameWorldshaper dedicated server (Stage 7 H3) — headless authoritative sim.
 // No renderer / audio / window: just the ECS world + transport + replication
 // running at a fixed tick. Deployable as a standalone binary.
-//   dedicated_server [--port 7777] [--tickrate 66]
+//   dedicated_server [--port 7777] [--tickrate 66] [--watch [port]] [--watch-code <code>]
+// --watch: the editor's Tracking window on another computer can look at what its steps cost.
 // ============================================================================
 #include "dedicated_server.h"
 #include "physics/physics_scene.h"
+#include "profiler/profiler.h"
+#include "profiler/trace.h"
+#include "profiler/watch.h"
 
 #include <spdlog/spdlog.h>
 
@@ -58,6 +62,9 @@ int main(int argc, char** argv) {
     }
     if (tickrate < 1) tickrate = 66;
 
+    gws::trace::init_from_env();
+    gws::watch::open_from(argc, argv, "dedicated server, port " + std::to_string(port));
+
     std::signal(SIGINT,  on_signal);
     std::signal(SIGTERM, on_signal);
 
@@ -71,7 +78,10 @@ int main(int argc, char** argv) {
     // Jolt-free — the dependency lives here in the binary).
     schizo::physics::PhysicsScene physics;
     physics.init();
-    server.set_sim_step([&physics](schizo::ecs::World& w, float dt) { physics.simulate(w, dt); });
+    server.set_sim_step([&physics](schizo::ecs::World& w, float dt) {
+        GWS_PROFILE_ZONE("server.physics");
+        physics.simulate(w, dt);
+    });
     seed_world(server.world());
 
     spdlog::info("[server] GameWorldshaper dedicated server on :{} @ {} Hz (physics on, Ctrl+C to stop)", port, tickrate);
@@ -81,9 +91,22 @@ int main(int argc, char** argv) {
         std::chrono::duration<double>(dt));
     auto     next     = std::chrono::steady_clock::now();
     uint64_t last_log = 0;
+    size_t   clients = 0;
 
     while (g_running.load()) {
-        server.tick(dt);
+        GWS_PROFILE_FRAME_BEGIN();
+        {
+            GWS_PROFILE_ZONE("server.tick");
+            server.tick(dt);
+        }
+        if (gws::trace::enabled()) {
+            gws::trace::counter("server.clients", static_cast<double>(server.client_count()));
+            gws::trace::counter("server.entities", static_cast<double>(server.world().count<schizo::ecs::NetId>()));
+        }
+        if (server.client_count() != clients) {
+            clients = server.client_count();
+            gws::trace::instant("event", "players connected: " + std::to_string(clients), 0);
+        }
 
         if (server.tick_count() - last_log >= static_cast<uint64_t>(tickrate)) {  // ~1/s
             last_log = server.tick_count();
@@ -93,8 +116,14 @@ int main(int argc, char** argv) {
         }
 
         next += step;
-        std::this_thread::sleep_until(next);
+        {
+            GWS_PROFILE_ZONE("server.wait");      // until the next step is due
+            std::this_thread::sleep_until(next);
+        }
+        GWS_PROFILE_FRAME_END();
     }
+    gws::watch::close();
+    gws::trace::shutdown();
 
     spdlog::info("[server] shutdown after {} ticks ({} clients)", server.tick_count(), server.client_count());
     return 0;

@@ -44,6 +44,17 @@ inline constexpr const char* kMarkerFile   = "game-export.marker";
 /// In an exported project: the scripts built at export, one per source.
 inline constexpr const char* kPrebuiltDir  = "script_cache/prebuilt";
 
+// A game is made for the system the editor runs on.
+#ifdef _WIN32
+inline constexpr const char* kSystem         = "Windows";
+inline constexpr const char* kProgramEnding  = ".exe";
+inline constexpr const char* kArchiveEnding  = ".zip";
+#else
+inline constexpr const char* kSystem         = "Linux";
+inline constexpr const char* kProgramEnding  = ".x86_64";
+inline constexpr const char* kArchiveEnding  = ".tar.gz";     // (a .zip does not keep what may be started)
+#endif
+
 // ---- Settings (config/export.ini) ------------------------------------------
 
 struct Settings {
@@ -53,7 +64,7 @@ struct Settings {
     std::string icon;                   // project-relative image (.png); "" = none
     bool        fullscreen = true;      // how the game starts the first time
     bool        photo_mode = false;     // players have it (photo_mode.h)
-    bool        make_zip   = true;      // also pack the folder into a .zip
+    bool        make_zip   = true;      // also pack the folder into a .zip (Linux: .tar.gz)
     bool        make_update = true;     // also make an update from the version exported before, when there is one
     std::string crash_reports;          // where players' crash reports go (crash_send.h); "" = they stay with the player
     std::vector<std::string> exclude;   // left out, on top of the defaults

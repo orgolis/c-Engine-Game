@@ -158,7 +158,7 @@ SCHIZO_SCRIPT void on_update(const SchizoScriptApi* api, unsigned e, float dt) {
 
 The editor builds it with `g++` (on the `PATH`, or named in `GWS_SCRIPT_CXX`) and loads it again when you save.
 The header is the engine's own; the project needs no copy. **A C++ script that crashes takes the editor with it**:
-save your scene first. C++ and C# scripts run on Windows only so far.
+save your scene first. On Linux it is the same, with the `g++` of your distribution.
 
 ## In C#
 

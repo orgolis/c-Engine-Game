@@ -235,8 +235,8 @@ void write_async(const std::string& path, size_t frames, std::string meta = {}, 
     }).detach();
 }
 
-bool write_snapshot(const Snapshot& r, const std::string& path, size_t frames, std::string& written) {
-    if (r.ring.empty()) return false;
+std::string snapshot_text(const Snapshot& r, size_t frames) {
+    if (r.ring.empty()) return {};
     const size_t n = (frames == 0 || frames > r.ring.size()) ? r.ring.size() : frames;
     const size_t first = r.ring.size() - n;
     const uint64_t base = r.ring[first].begin_ns;
@@ -325,7 +325,12 @@ bool write_snapshot(const Snapshot& r, const std::string& path, size_t frames, s
     std::string m = meta;
     if (!r.meta.empty()) m.insert(m.size() - 3, r.meta);   // before the closing "}}\n"
     o += m;
+    return o;
+}
 
+bool write_snapshot(const Snapshot& r, const std::string& path, size_t frames, std::string& written) {
+    const std::string o = snapshot_text(r, frames);
+    if (o.empty()) return false;
     std::error_code ec;
     const std::filesystem::path p(path);
     if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
@@ -542,6 +547,11 @@ void on_frame(uint64_t begin_ns, uint64_t end_ns, std::vector<profile::Event>& e
 }  // namespace
 
 void set_enabled(bool on) {
+    if (on && !enabled()) {   // the time it was off belongs to no frame
+        Recorder& r = Recorder::get();
+        std::lock_guard<std::mutex> lk(r.m);
+        r.last_end = 0;
+    }
     detail::g_on.store(on, std::memory_order_relaxed);
     profile::Profiler::instance().set_frame_sink(on ? &on_frame : nullptr);
 }
@@ -707,6 +717,20 @@ bool write(const std::string& path, size_t frames) {
     Recorder& r = Recorder::get();
     std::lock_guard<std::mutex> lk(r.m);
     return write_locked(r, path, frames);
+}
+
+std::string text(size_t frames) {
+    Snapshot s;
+    {
+        Recorder& r = Recorder::get();
+        std::lock_guard<std::mutex> lk(r.m);
+        const size_t n = (frames == 0 || frames > r.ring.size()) ? r.ring.size() : frames;
+        s.ring.assign(r.ring.end() - static_cast<std::ptrdiff_t>(n), r.ring.end());
+        s.gpu = r.gpu;
+        s.thread_names = profile::thread_names();
+        s.zone_ns = r.zone_ns;
+    }
+    return snapshot_text(s, 0);
 }
 
 void request_write(const std::string& path, size_t frames) {

@@ -170,7 +170,7 @@ endif()
 
 # Engine version string, for the crash-report header / diagnostics and the recordings of Play. For
 # the files that use it: a new version number does not compile the others again.
-set_property(SOURCE src/main.cpp src/play_record.cpp TARGET_DIRECTORY editor APPEND PROPERTY COMPILE_DEFINITIONS
+set_property(SOURCE src/main.cpp src/play_record.cpp src/export_dialog.cpp TARGET_DIRECTORY editor APPEND PROPERTY COMPILE_DEFINITIONS
     GWS_ENGINE_VERSION="${PROJECT_VERSION}")
 
 # Add source files
@@ -227,6 +227,7 @@ target_sources(editor
         src/project.cpp
         src/project_launcher.cpp
         src/game_export.cpp
+        src/export_dialog.cpp
         src/game_update.cpp
         src/game_update_start.cpp
         src/crash_send.cpp
@@ -347,11 +348,10 @@ install(FILES ${CMAKE_SOURCE_DIR}/LICENSE ${CMAKE_SOURCE_DIR}/THIRD_PARTY_NOTICE
         DESTINATION "${GWS_ENGINE_DEST}" COMPONENT engine)
 if(UNIX AND NOT APPLE)
     install(PROGRAMS
-            ${CMAKE_SOURCE_DIR}/tools/export_game_linux.sh
             ${CMAKE_SOURCE_DIR}/tools/export_game_windows_cross.sh
             DESTINATION "${GWS_ENGINE_DEST}/tools" COMPONENT engine)
 endif()
-# Windows exports in the editor itself (editor/src/game_export.cpp; also
+# Games are exported by the editor itself (editor/src/game_export.cpp; also
 # `editor --project <manifest> --export-game <folder>`): no script to ship.
 
 # ---------------------------------------------------------------------------

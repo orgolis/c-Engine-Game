@@ -239,17 +239,16 @@ crash reports grouped by cause. See [testing/](testing/).
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [DBG-5] | Measure a running game from another machine | Missing | | M |
+| [DBG-5] | Measure a running game from another machine | Partial | built (`--watch`, [TRACKING.md](testing/TRACKING.md)) and tried on one computer; missing: seen between two | M |
 
 ### Platforms
 
 **There is** Windows, with an exporter that makes a game a player can start without
-tools, and Linux for the editor, the server and exported Python games. See
+tools, and Linux for the editor, the Hub, the server and exported games. See
 [EXPORTING_A_GAME.md](EXPORTING_A_GAME.md).
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [PLT-1] | The rest of Linux | Partial | missing: C++ and C# scripts, call stacks in crash reports, installing through the Hub, and an exporter equal to the Windows one (settings, scripts built ahead, left-out files, licence texts) | M |
 | [PLT-2] | A platform layer | Missing | Windows calls are spread through the code | M |
 | [PLT-3] | Web | Missing | the widest reach, and nobody has to be asked | L |
 | [PLT-4] | XR, then mobile | Missing | | L |
@@ -288,6 +287,7 @@ tools, and Linux for the editor, the server and exported Python games. See
 | [SHP-4] | A module format | Missing | `module.schizo`: what it needs, and installing from Git. The format only, no shop | M |
 | NEW-42 | Accounts for the Hub and the editor | Partly | signing in with GitHub works in both. Signing in with a mail address alone is written but hidden: it needs a mail service of its own | S |
 | NEW-43 | Groups, and projects that are shared with them | Partly | written and tested against a pretend server; two real people have not used it yet. Git still has to be installed | S |
+| [SHP-6] | Crash reports from players | Partial | built and tried on one computer; missing: a report that arrives from another one | M |
 | [SHP-7] | Numbers from players, values changed without an update, accounts and cloud saves (Hub#11) | Missing | use a service, do not run one | M |
 | [SHP-8] | Mods | Missing | a small editor for players, with SHP-4 as the format | L |
 | [SHP-9] | One name | Partial | the window and the start page say "World Shaper", the docs GameWorldshaper, the Hub WorldShaper | S |
@@ -484,7 +484,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [VFX-2]: https://github.com/orgolis/c-Engine-Game/issues/92
 [VFX-3]: https://github.com/orgolis/c-Engine-Game/issues/91
 [DBG-5]: https://github.com/orgolis/c-Engine-Game/issues/43
-[PLT-1]: https://github.com/orgolis/c-Engine-Game/issues/61
 [PLT-2]: https://github.com/orgolis/c-Engine-Game/issues/60
 [PLT-3]: https://github.com/orgolis/c-Engine-Game/issues/62
 [PLT-4]: https://github.com/orgolis/c-Engine-Game/issues/87
@@ -497,6 +496,7 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [SHP-1]: https://github.com/orgolis/c-Engine-Game/issues/82
 [SHP-3]: https://github.com/orgolis/c-Engine-Game/issues/80
 [SHP-4]: https://github.com/orgolis/c-Engine-Game/issues/57
+[SHP-6]: https://github.com/orgolis/c-Engine-Game/issues/79
 [SHP-7]: https://github.com/orgolis/c-Engine-Game/issues/78
 [SHP-8]: https://github.com/orgolis/c-Engine-Game/issues/77
 [SHP-9]: https://github.com/orgolis/c-Engine-Game/issues/76
