@@ -197,8 +197,6 @@ See [GAME_UI.md](systems/GAME_UI.md).
 
 | ID | Open | State | Notes | Size |
 |---|---|---|---|---|
-| [UI-2] | Translation | Partial | texts lie in one file per language (`texts/en.txt`, v0.9.62). Missing: a check for texts fixed in code ("Pick up", "You died", "Learned"), Chinese, Japanese and Korean fonts, right-to-left, subtitles | M |
-| [UI-3] | Accessibility | Missing | colour-blind palettes, larger text, menus a screen reader can read | S |
 | [UI-5] | The game UI without ImGui | Missing | | M |
 
 ### Editor
@@ -483,8 +481,6 @@ git show 7493e28:docs/EngineMasterPlan/WORKFLOW_PLAN.md
 [GAM-10]: https://github.com/orgolis/c-Engine-Game/issues/115
 [GAM-13]: https://github.com/orgolis/c-Engine-Game/issues/112
 [GAM-14]: https://github.com/orgolis/c-Engine-Game/issues/111
-[UI-2]: https://github.com/orgolis/c-Engine-Game/issues/53
-[UI-3]: https://github.com/orgolis/c-Engine-Game/issues/109
 [UI-5]: https://github.com/orgolis/c-Engine-Game/issues/108
 [EDI-7]: https://github.com/orgolis/c-Engine-Game/issues/101
 [LOG-4]: https://github.com/orgolis/c-Engine-Game/issues/95

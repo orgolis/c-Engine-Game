@@ -176,7 +176,9 @@ High, Ultra), `render_scale` (50%, 67%, 75%, 100%), `hold_fps` (Off, 30, 60, 75,
 smaller while the graphics card is too slow for that many frames), `vsync` (On,
 Off -- on restart), `fov` (Camera, 70 .. 110), `mouse_sensitivity` (0.05 .. 10),
 `pad_sensitivity` (0.05 .. 10: how fast the right stick turns the view),
-`invert_y` (On, Off), `language` (the files in `texts/`, below), `fullscreen` (On, Off -- also F11 and, in a game, Alt+Enter), `record_play` (On, Off: the player's games are written
+`invert_y` (On, Off), `language` (the files in `texts/`, below), `fullscreen` (On, Off -- also F11 and, in a game, Alt+Enter), `text_size` (100%, 125%,
+150%, 175%, 200%), `colors` (Off, Weak red, Weak green, Weak blue), `subtitles` (On, Off),
+`read_menus` (On, Off) -- these four below, [For who sees or hears less](#for-who-sees-or-hears-less) --, `record_play` (On, Off: the player's games are written
 down, for a crash report; ask them first, [REPLAY.md](REPLAY.md)).
 Graphics settings in the editor are the machine's: the same as the editor's
 render settings; an exported game keeps its own per player
@@ -288,6 +290,53 @@ The player's language is the setting `language`: its values are the names of the
 files, and **Next Setting Value** goes from one to the next. It is kept with
 their other choices. A button that shows `{text.language}` says it in its own
 words. The files are read when Play starts.
+
+A text can take something along: `{text.sign.to:Harbour|3}` shows the line `sign.to`
+with `Harbour` where it has `{0}` and `3` where it has `{1}`. So a translation can put
+them where its language wants them: `sign.to = {1} km to {0}`.
+
+**What the engine says itself** -- its screens (shop, quests, map, chests, machines,
+players, ...), the prompts, "You died" -- is there in English and German and follows the
+same setting. To say one of them differently, or in another language, write a line with
+its name into your file: `engine.died = Game over`. All the names and what they say:
+`engine/core/ui/engine_texts.h`. A project without a folder `texts/` is in English, and a
+language that the engine does not have shows its texts in English until your file has
+them.
+
+**View > Check Project** has a tab **Texts**: which names a language lacks, where a
+translation has other values in braces than the first language, which names the menus
+use that exist nowhere, and which texts of the menus stand there as words and not by name.
+
+### Other letters
+
+The editor's font has the letters of Europe (Latin, Greek, Cyrillic), Hebrew and Arabic.
+For Chinese, Japanese, Korean, Thai and Hindi a font of the player's system is
+added when a text needs it; that takes a moment once. To look the same on every computer,
+or to have a face of its own, a game puts one at `assets/fonts/ui.ttf` (and
+`assets/fonts/ui_bold.ttf` for bold text). What that one lacks still comes from the others.
+
+Arabic and Hebrew are written from right to left, with the letters joined and the numbers
+and foreign words in them the right way round; a label with `align=left` then begins at
+its right edge. Chinese, Japanese and Thai lines are broken without spaces.
+
+### For who sees or hears less
+
+Four settings, for the game's options menu (**Next Setting Value**, or a button each):
+
+- `text_size` -- the letters of the menus, prompts, captions and messages, up to twice as
+  large. Boxes keep their size: a text that would no longer fit into its button or its
+  column gets as large as there is room, and a label with `wrap=1` takes more lines. Look
+  at your menus once at 200%.
+- `colors` -- moves the colours of menus, marks and the HUD apart for who cannot tell red from
+  green, or blue from yellow. The world keeps its colours.
+- `subtitles` -- what is said in sounds, [AUDIO.md](AUDIO.md#other-languages-and-subtitles).
+- `read_menus` -- a voice of the system reads the menu that opens and the part that has the
+  focus or the pointer, in the game's language if there is a voice for it. On Linux it
+  needs `spd-say`. `name="..."` on a part says what the voice calls it, for a button with only
+  an icon or an `x`; on the `ui` line it is the name of the whole menu.
+
+A menu that can be used with the keyboard or a gamepad (it can, without doing anything
+for it) and has names where there are only icons is one that a blind player can use.
 
 ## A skill tree, drawn
 

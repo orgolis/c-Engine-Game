@@ -219,6 +219,9 @@ target_sources(editor
         src/test_input.cpp
         src/view_camera.cpp
         src/photo_mode.cpp
+        src/game_fonts.cpp
+        src/play_subtitles.cpp
+        src/read_aloud.cpp
         src/water_surfaces.cpp
         src/water_tools.cpp
         src/project.cpp
@@ -307,7 +310,7 @@ endif()
 if(WIN32)
     # comdlg32: GetOpenFileName/GetSaveFileName (scene dialogs).
     # shell32 + ole32: other remaining native shell integrations.
-    target_link_libraries(editor PRIVATE comdlg32 shell32 ole32 version winhttp ws2_32 bcrypt advapi32)   # the last four: accounts
+    target_link_libraries(editor PRIVATE comdlg32 shell32 ole32 version winhttp ws2_32 bcrypt advapi32 sapi uuid)   # the last four: accounts
 elseif(UNIX AND NOT APPLE)
     # forkpty() is provided by libutil on Linux.
     target_link_libraries(editor PRIVATE util)

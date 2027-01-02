@@ -85,6 +85,7 @@ public:
     std::vector<UiColor> tiers;                 // `tiers=`: a colour per rarity, for cells that have one
     bool hover_preview = false;                 // `hover_preview=1`: the hovered cell reads as selected
     /// The cell a script reads as selected: the hovered one with hover_preview, else the clicked one.
+    int pointed() const { return hover_; }      // the cell under the pointer, empty ones too
     int shown() const { return hover_preview && hover_ >= 0 && hover_ < static_cast<int>(slots.size()) && !slots[static_cast<size_t>(hover_)].name.empty() ? hover_ : selected; }
 
     SlotGrid() { interactive = true; }
@@ -312,6 +313,9 @@ struct UiDocument {
     std::vector<MapView*> maps;
     struct InputBinding { TextInput* input; std::string id, source; };       // source: what it shows until somebody types
     std::vector<InputBinding> inputs;
+    std::vector<std::pair<TextInput*, std::string>> hints;                  // as written, with the names of texts
+    std::string name;                          // what a voice calls this menu (`ui name=`); "": its largest title
+    std::map<std::string, std::string> names;  // `name=`: what a voice calls a part whose text does not say it ("x")
     std::map<std::string, std::string> does;   // what a button does by itself: "buy goods" -- buy what is picked in that list
     std::vector<TextBinding> texts;
     std::vector<BarBinding>  bars;
@@ -427,6 +431,7 @@ inline std::unique_ptr<UiDocument> parse_ui_document(const std::string& text, co
                 else err("unknown option '" + f + "'");
             }
             if (kv.count("layer")) doc->layer = std::atoi(kv["layer"].c_str());
+            doc->name = kv["name"];
             continue;
         }
         if (kind == "row") {
@@ -527,6 +532,7 @@ inline std::unique_ptr<UiDocument> parse_ui_document(const std::string& text, co
             auto* t = doc->canvas.root().add<TextInput>();
             t->text = kv["text"];
             t->hint = kv["hint"];
+            doc->hints.push_back({t, t->hint});
             t->max = static_cast<std::size_t>(std::clamp(num("max", 120.0f), 1.0f, 1000.0f));
             t->font_size = num("size", 22.0f);
             t->keep = flag_on(kv, "keep");
@@ -585,6 +591,7 @@ inline std::unique_ptr<UiDocument> parse_ui_document(const std::string& text, co
         }
         if (kv.count("hidden")) w->visible = kv["hidden"] != "0" && kv["hidden"] != "false";
         if (kv.count("id")) doc->ids[kv["id"]] = w;
+        if (kv.count("name") && kv.count("id")) doc->names[kv["id"]] = kv["name"];
         doc->placed.push_back({w, ln - 1});
     }
     return doc;
@@ -659,18 +666,18 @@ inline void refresh_ui_bindings(UiDocument& doc, const UiLookup& game_lookup, co
             if (what == "name") v.text = nd ? nd->name : std::string(" ");
             else if (what == "about") v.text = nd && !nd->about.empty() ? nd->about : std::string(" ");
             else if (what == "cost") v.value = nd ? nd->cost : 0;
-            else if (what == "state") v.text = !nd ? std::string(" ") : nd->state == 2 ? std::string("Learned")
-                                             : nd->state == 1 ? std::string("Click to learn") : std::string("Locked");
+            else if (what == "state") v.text = !nd ? std::string(" ") : nd->state == 2 ? engine_says("engine.skill.learned")
+                                             : nd->state == 1 ? engine_says("engine.skill.click") : engine_says("engine.skill.locked");
             else if (what == "info") {
-                if (!nd) v.text = "Point at a skill";
+                if (!nd) v.text = engine_says("engine.skill.point_at");
                 else {
                     std::string needs;
                     for (int k : nd->needs)
                         if (k >= 0 && k < static_cast<int>(t.view->nodes.size()))
                             needs += (needs.empty() ? "" : ", ") + t.view->nodes[static_cast<size_t>(k)].name;
-                    v.text = nd->about + (nd->state == 2 ? "   (learned)"
-                                          : "   (" + std::to_string(nd->cost) + (nd->cost == 1 ? " point" : " points") +
-                                                (needs.empty() || nd->state == 1 ? std::string(")") : "; needs " + needs + ")"));
+                    v.text = nd->about + "   (" + (nd->state == 2 ? engine_says("engine.skill.is_learned")
+                                                   : nd->cost == 1 ? engine_says("engine.skill.point") : engine_says("engine.skill.points", {std::to_string(nd->cost)})) +
+                             (nd->state != 0 || needs.empty() ? std::string(")") : "; " + engine_says("engine.skill.needs", {needs}) + ")");
                 }
             } else v.found = false;
             return v;
@@ -703,6 +710,7 @@ inline void refresh_ui_bindings(UiDocument& doc, const UiLookup& game_lookup, co
         }
         return game_lookup(src);
     };
+    for (auto& [input, written] : doc.hints) input->hint = words.filled(written);
     for (auto& i : doc.inputs) {
         i.input->scale_hint = doc.canvas.scale();
         if (i.source.empty() || i.input->focused) continue;

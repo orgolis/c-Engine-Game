@@ -113,15 +113,15 @@ std::shared_ptr<scene::Entity> build_at(const PlayedGame& g, ecs::Entity builder
     const auto no = [&](const std::string& reason) { if (why) *why = reason; return nullptr; };
     auto& w = g.bridge.world();
     const auto* d = ecs::find_buildable(id);
-    if (!d || !w.valid(builder)) return no("There is no such building");
-    if (is_guest(g.bridge)) return no("The host builds");
-    if (glm::distance(place_of(g.bridge, builder), at) > d->reach + 3.0f) return no("Too far away");
-    if (!g.play.PlaceReady(at, 2.0f) || !has_room(g, room_of(d->prefab), at, yaw)) return no("No room");
-    if (!ecs::pay_for_building(w, builder, id)) return no("Something is missing");
+    if (!d || !w.valid(builder)) return no("{text.engine.build.unknown}");
+    if (is_guest(g.bridge)) return no("{text.engine.build.host_builds}");
+    if (glm::distance(place_of(g.bridge, builder), at) > d->reach + 3.0f) return no("{text.engine.build.too_far}");
+    if (!g.play.PlaceReady(at, 2.0f) || !has_room(g, room_of(d->prefab), at, yaw)) return no("{text.engine.build.no_room}");
+    if (!ecs::pay_for_building(w, builder, id)) return no("{text.engine.build.something_missing}");
     const Object root = place_prefab(g.scene, g.bridge, g.play, d->prefab, at, turn_of(yaw));
     if (!root) {                                                       // (its prefab cannot be read: the log says why)
         ecs::exchange_items(w, builder, {}, d->cost);
-        return no("Its prefab is missing");
+        return no("{text.engine.build.no_prefab}");
     }
     // (It has no entity of its own before the next step: until then its components wait.)
     if (const auto own = g.bridge.components_of(*root, /*make=*/true)) own.world->add<ecs::Building>(static_cast<ecs::Entity>(own.entity), ecs::Building{id, builder});
@@ -248,7 +248,7 @@ void BuildMode::frame(const PlayedGame& g, PlayUi& ui, const std::string& projec
         on_ground = ground.hit && ground.distance > 0.0f;
         if (on_ground) at.y = ground.position.y - room.low.y;
     }
-    why_ = !on_ground ? "No ground here" : glm::distance(feet, at) > d->reach + 2.0f ? "Too far away" : !has_room(g, room, at, yaw) ? "No room" : "";
+    why_ = !on_ground ? "{text.engine.build.no_ground}" : glm::distance(feet, at) > d->reach + 2.0f ? "{text.engine.build.too_far}" : !has_room(g, room, at, yaw) ? "{text.engine.build.no_room}" : "";
     if (why_.empty() && !ecs::can_build(w, pe, id_)) {
         const auto* bag = w.try_get<ecs::Inventory>(pe);
         for (const auto& c : d->cost) {
@@ -303,8 +303,8 @@ bool BuildMode::value(const std::string& source, ui::UiValue& out) const {
     else if (what == "about") out.text = d ? d->about : "";
     else if (what == "why") out.text = why_;
     else if (what == "keys")
-        out.text = "<b>" + keys.button_name("fire") + "</>  Build" + (d && d->turn > 0.0f ? "      <b>" + keys.button_name("reload") + "</>  Turn" : "") +
-                   (can_remove_ ? "      <b>" + keys.button_name("take_down") + "</>  Take down" : "") + "      <b>" + keys.button_name("build") + "</>  Stop";
+        out.text = "<b>" + keys.button_name("fire") + "</>  {text.engine.build.title}" + (d && d->turn > 0.0f ? "      <b>" + keys.button_name("reload") + "</>  {text.engine.build.turn}" : "") +
+                   (can_remove_ ? "      <b>" + keys.button_name("take_down") + "</>  {text.engine.build.take_down}" : "") + "      <b>" + keys.button_name("build") + "</>  {text.engine.build.stop}";
     if (out.text.empty()) out.text = " ";
     return true;
 }
@@ -320,9 +320,9 @@ void building_rows(ecs::World& w, ecs::Entity player, std::vector<ui::UiSlot>& o
         s.icon   = d.icon;
         s.can    = true;                                     // (one can look where it would stand without having the things)
         s.marked = ecs::can_build(w, player, d.id);
-        s.stats  = s.marked ? "yes" : "-";
+        s.stats  = s.marked ? "{text.engine.build.yes}" : "-";
         s.info   = d.about;
-        if (!d.cost.empty()) s.info += std::string(s.info.empty() ? "" : "\n\n") + "<b>Costs</>";
+        if (!d.cost.empty()) s.info += std::string(s.info.empty() ? "" : "\n\n") + "<b>{text.engine.build.costs}</>";
         for (const auto& c : d.cost) {
             const int have = bag ? ecs::inventory_count(*bag, c.item_id) : 0;
             s.info += std::string("\n") + (have < c.quantity ? "<c=1,0.55,0.5>" : "<c=0.6,0.95,0.65>") + std::to_string(std::min(have, c.quantity)) +

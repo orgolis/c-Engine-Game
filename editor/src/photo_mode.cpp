@@ -164,9 +164,9 @@ void PhotoMode::draw(ImDrawList* dl, const ImVec2& min, const ImVec2& max) const
     };
     if (said_for_ > 0.0f) line(said_, 64.0f);
     if (!text_) return;
-    char lens[48] = "F  Blur the background";
-    if (blur_) std::snprintf(lens, sizeof lens, "F  Sharp     X C  Blur %.0f %%", static_cast<double>(strength_ * 100.0f));
-    line(std::string("Enter  Save the picture     W A S D  Space  Ctrl  Move     Wheel  Zoom     Q E  Tilt     ") + lens + "     H  Hide this     Esc  Back", 24.0f);
+    char percent[16];
+    std::snprintf(percent, sizeof percent, "%.0f", static_cast<double>(strength_ * 100.0f));
+    line(game_texts().shown(ui::engine_says("engine.photo.keys", {blur_ ? ui::engine_says("engine.photo.sharp", {percent}) : ui::engine_says("engine.photo.blur")})), 24.0f);
 }
 
 std::optional<fs::path> PhotoMode::take() {
@@ -183,7 +183,7 @@ std::optional<fs::path> PhotoMode::take() {
 }
 
 void PhotoMode::saved(const fs::path& file, bool ok) {
-    said_     = ok ? "Saved: " + utf8_text(file) : "The picture could not be saved to " + utf8_text(file.parent_path());
+    said_     = game_texts().shown(ok ? ui::engine_says("engine.photo.saved", {utf8_text(file)}) : ui::engine_says("engine.photo.not_saved", {utf8_text(file.parent_path())}));
     said_for_ = 4.0f;
     if (ok) spdlog::info("[photo] {}", said_);
     else spdlog::error("[photo] {}", said_);

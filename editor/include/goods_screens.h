@@ -119,13 +119,13 @@ private:
         const std::vector<std::string> done = log ? log->completed : std::vector<std::string>{};
         const auto tell = [&](const char* what, const std::string& id) {
             const auto* d = ecs::find_quest(id);
-            play_message().text  = std::string(what) + (d && !d->name.empty() ? d->name : id);
+            play_message().text  = ui::engine_says(what, {d && !d->name.empty() ? d->name : id});
             play_message().until = now + 4.0;
         };
         const auto had = [](const std::vector<std::string>& all, const std::string& id) { return std::find(all.begin(), all.end(), id) != all.end(); };
         if (known_) {                                              // (what a loaded game brings along is not news)
-            for (const auto& id : active) if (!had(active_, id)) tell("New quest: ", id);
-            for (const auto& id : done) if (!had(done_, id) && had(active_, id)) tell("Quest done: ", id);
+            for (const auto& id : active) if (!had(active_, id)) tell("engine.quest.new", id);
+            for (const auto& id : done) if (!had(done_, id) && had(active_, id)) tell("engine.quest.finished", id);
         }
         known_  = true;
         active_ = std::move(active);

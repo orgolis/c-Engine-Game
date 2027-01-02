@@ -149,8 +149,9 @@ bool SocialScreens::value(const ecs::SocialState& s, const std::string& source, 
         if (ask == s.asked.end()) return text("");
         const std::string who = ecs::player_name(s, ask->from);
         const auto* from = ecs::find_player(s, ask->from);
-        std::string t = ask->what == ecs::AskFor::Party ? who + " invites you to a party." : ask->what == ecs::AskFor::Guild ? who + " invites you to the guild " + (from ? from->guild : "") + "."
-                                                                                                                             : who + " wants to trade.";
+        std::string t = ask->what == ecs::AskFor::Party ? ui::engine_says("engine.players.asks_party", {who})
+                      : ask->what == ecs::AskFor::Guild ? ui::engine_says("engine.players.asks_guild", {who, from ? std::string_view(from->guild) : std::string_view()})
+                                                        : ui::engine_says("engine.players.asks_trade", {who});
         if (source == "social.asked_key") t += "   <b>" + play_settings().button_name("players") + "</>";
         return text(t);
     }
@@ -161,7 +162,7 @@ bool SocialScreens::value(const ecs::SocialState& s, const std::string& source, 
             const auto* p = ecs::find_player(s, m);
             if (!p) continue;
             const char* c = p->health > 0.5f ? "0.6,0.95,0.65" : p->health > 0.25f ? "1,0.84,0.32" : "1,0.55,0.5";
-            all += (all.empty() ? "" : "\n") + p->name + (party->leader == m ? " *" : "") + "  <c=" + c + ">" + (p->health > 0.0f ? number(p->health * 100.0f) + " %" : std::string("down")) + "</>";
+            all += (all.empty() ? "" : "\n") + p->name + (party->leader == m ? " *" : "") + "  <c=" + c + ">" + (p->health > 0.0f ? number(p->health * 100.0f) + " %" : std::string("{text.engine.down}")) + "</>";
         }
         return text(all);
     }
@@ -173,7 +174,7 @@ bool SocialScreens::value(const ecs::SocialState& s, const std::string& source, 
     if (source == "trade.their_money") return text(theirs ? number(theirs->money) : "0");
     if (source == "trade.can_agree") return flag(mine && !mine->agreed);
     if (source == "trade.state")
-        return text(!t ? "" : theirs->agreed ? "<c=0.6,0.95,0.65>" + ecs::player_name(s, theirs->who) + " agrees</>" : mine->agreed ? "Waiting for " + ecs::player_name(s, theirs->who) : "");
+        return text(!t ? "" : theirs->agreed ? "<c=0.6,0.95,0.65>" + ui::engine_says("engine.trade.agrees", {ecs::player_name(s, theirs->who)}) + "</>" : mine->agreed ? ui::engine_says("engine.trade.waiting", {ecs::player_name(s, theirs->who)}) : "");
     out.found = false;
     return true;
 }
@@ -189,10 +190,10 @@ bool SocialScreens::rows(ecs::World& w, ecs::Entity player, const ecs::SocialSta
             r.id     = std::to_string(p.id);
             r.name   = p.name;
             r.detail = p.guild;
-            r.stats  = mine ? "you" : together ? (party->leader == p.id ? "leads the party" : "party") : "";
+            r.stats  = mine ? "{text.engine.players.you}" : together ? (party->leader == p.id ? "{text.engine.players.leads}" : "{text.engine.players.party}") : "";
             r.marked = mine;
             r.can    = !mine;
-            if (!p.guild.empty()) r.info = p.guild + (p.rank >= 2 ? ", leader" : p.rank == 1 ? ", officer" : ", member");
+            if (!p.guild.empty()) r.info = ui::engine_says(p.rank >= 2 ? "engine.players.leader" : p.rank == 1 ? "engine.players.officer" : "engine.players.member", {p.guild});
             if (!mine) {
                 r.allows = {"trade", "whisper"};
                 if (!together && leads) r.allows.push_back("party");
@@ -218,7 +219,7 @@ bool SocialScreens::rows(ecs::World& w, ecs::Entity player, const ecs::SocialSta
             int place = 0;
             if (b) for (const auto& x : b->scores)
                 r.info += "\n" + std::to_string(++place) + ".  " + (me && x.name == me->name ? "<b>" + x.name + "</>" : x.name) + "   <c=1,0.84,0.32>" + ecs::shown_score(&d, x.value) + "</>";
-            if (!place) r.info += "\nNobody yet.";
+            if (!place) r.info += "\n{text.engine.boards.nobody}";
             out.push_back(std::move(r));
         }
         return true;

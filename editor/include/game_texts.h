@@ -36,7 +36,7 @@ public:
 
         std::vector<std::string> errors;
         auto first = languages_.empty() ? schizo::ui::TextTable::Texts{} : file(languages_.front(), errors);
-        table_.set(std::move(first), language() == first_language() ? schizo::ui::TextTable::Texts{} : file(language(), errors));
+        table_.set(std::move(first), language() == first_language() ? schizo::ui::TextTable::Texts{} : file(language(), errors), language());
         return errors;
     }
 
@@ -55,6 +55,11 @@ public:
     const schizo::ui::TextTable& table() const { return table_; }
     /// `s` as the player reads it.
     std::string shown(std::string s) const { table_.fill(s); return s; }
+    /// What can be done with a thing ("Open"): the engine's own words in the player's language, others as they are.
+    std::string prompt(const std::string& s) const {
+        const char* id = schizo::ui::engine_text_id("engine.use.", s);
+        return id ? *table_.find(id) : shown(s);
+    }
 
 private:
     std::string first_language() const { return languages_.empty() ? std::string() : languages_.front(); }

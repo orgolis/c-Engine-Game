@@ -31,7 +31,7 @@ int main() {
     for (const char* f : {"assets/models/stone.glb", "assets/models/player.glb", "assets/models/player@run.glb", "assets/models/old.glb",
                           "assets/textures/my stone.png", "assets/textures/only_old.png", "assets/icons/a.png", "assets/fx/fire.png",
                           "assets/built/part_1.glb", "assets/built/part_2.glb", "assets/told/part_7.glb", "scenes/terrain_1.r32", "assets/g/tex one.png",
-                          "assets/sound/Call.wav", "assets/g/g.bin"})
+                          "assets/sound/Call.wav", "assets/sound/Call.de.wav", "assets/g/g.bin"})
         put(f);
     put("project.schizo", "name = Test\ndefault_scene = scenes/gone.scene\n");
     put("scenes/a.scene",
@@ -87,6 +87,7 @@ int main() {
     check("a model nobody names", unused("assets/models/old.glb"));
     check("a material nobody names, and what only it names", unused("assets/old.mat") && unused("assets/textures/only_old.png"));
     check("a clip beside its model is used", !unused("assets/models/player@run.glb"));
+    check("a sound in another language is used", !unused("assets/sound/Call.de.wav"));
     check("names a script puts together are used", !unused("assets/built/part_2.glb") && !unused("assets/told/part_7.glb"));
     check("nothing else is called unused", r.unused.size() == 3);
     if (r.unused.size() != 3) for (const auto& u : r.unused) std::printf("        %s\n", u.file.c_str());

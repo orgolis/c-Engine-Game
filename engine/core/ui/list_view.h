@@ -31,6 +31,7 @@ public:
     std::vector<Column> columns;
     float row_h = 44.0f, font_size = 20.0f;      // reference pixels
     float scale_hint = 1.0f;
+    float text_scale = 1.0f;                     // the player's text size: the lines grow with it
     int   selected = -1;
     bool  always_one = false;                    // `first=1`: a line is picked from the start
     bool  hover_preview = false;                 // as the grid's: the line under the pointer reads as selected
@@ -115,6 +116,7 @@ public:
         if (std::abs(goal_ - scroll_) < 0.01f) scroll_ = goal_;
         scroll_ = std::clamp(scroll_, 0.0f, most());
     }
+    int pointed() const { return hover_ < static_cast<int>(rows.size()) ? hover_ : -1; }      // the line under the pointer
     int shown() const { return hover_preview && hover_ >= 0 && hover_ < static_cast<int>(rows.size()) ? hover_ : selected; }
     int row_at(float px, float py) const {
         const UiRect b = body();
@@ -233,7 +235,7 @@ private:
         return a == std::string_view::npos ? std::string() : std::string(s.substr(a, s.find_last_not_of(" \t\r") - a + 1));
     }
     bool  header() const { return std::any_of(columns.begin(), columns.end(), [](const Column& c) { return !c.title.empty(); }); }
-    float line() const { return std::max(1.0f, row_h * scale_hint); }
+    float line() const { return std::max(1.0f, row_h * scale_hint * text_scale); }
     float most() const { return std::max(0.0f, static_cast<float>(rows.size()) - body_lines()); }
     float body_lines() const { return static_cast<float>(std::max(1, static_cast<int>((rect.h - head_h()) / line() + 0.01f))); }
     float head_h() const { return header() ? line() : 0.0f; }

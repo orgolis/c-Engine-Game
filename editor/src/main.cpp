@@ -152,6 +152,9 @@
 #include "play_mode.h"
 #include "play_input.h"
 #include "play_record.h"
+#include "play_subtitles.h"
+#include "read_aloud.h"
+#include "game_fonts.h"
 #include "play_step.h"            // the parts of a frame of Play that the headless run has too
 #include "play_test_host.h"
 #include "water_surfaces.h"
@@ -2162,7 +2165,7 @@ static void DrawPickupLabels(EditorState& st, ImDrawList* dl, ImVec2 image_min, 
     const glm::vec3 me = player ? player->GetTransform()->GetWorldPosition() : eye;
     constexpr float kSee = 14.0f;   // metres: named this far off, fading over the last third
     ImFont* font = ImGui::GetFont();
-    const float fs = ImGui::GetFontSize() * 1.05f * k;
+    const float fs = ImGui::GetFontSize() * 1.05f * k * schizo::editor::play_settings().text_size;
     int drawn = 0;
     for (const auto e : w.view<schizo::ecs::Interactable>()) {
         const auto* ia = w.try_get<schizo::ecs::Interactable>(e);
@@ -2181,7 +2184,7 @@ static void DrawPickupLabels(EditorState& st, ImDrawList* dl, ImVec2 image_min, 
             const auto hit = phys->raycast(eye, (at - eye) / d, d);
             if (hit.hit && hit.distance < d - 1.0f) continue;
         }
-        std::string name = ia->prompt;
+        std::string name = schizo::editor::game_texts().prompt(ia->prompt);
         if (const auto* pk = w.try_get<schizo::ecs::Pickup>(e)) {
             if (!pk->item_id.empty()) name = schizo::ecs::carried_name(pk->item_id);   // an item's or a gun's name
             if (pk->quantity > 1) name += " x" + std::to_string(pk->quantity);
@@ -2296,9 +2299,11 @@ static void DrawPlayHud(EditorState& editor_state, ImDrawList* hud_dl, ImVec2 im
         editor_state.play_map.draw_over(hud_dl, image_min, image_max, proj * cam.view);
     }
     // The project's UI documents, over the game view.
+    if (viewport_playing) schizo::editor::play_subtitles().draw(hud_dl, image_min, image_max);
     if (cutscene) editor_state.play_sequences.draw(hud_dl, image_min, image_max, schizo::editor::play_settings().button_name("interact"));
     if (viewport_playing && !schizo::editor::play_ui().empty() && (menu || !cutscene)) {
         auto& ui = schizo::editor::play_ui();
+        ui.larger = schizo::editor::play_settings().text_size;
         ui.frame(hud_dl, image_min, image_max, ui_pointer);
     }
     // A script's message (Show Message), across the top of the view --
@@ -2309,7 +2314,7 @@ static void DrawPlayHud(EditorState& editor_state, ImDrawList* hud_dl, ImVec2 im
         if (!msg.text.empty() && editor_state.scene_playback_manager->GetPlaybackTime() < msg.until) {
             ImDrawList* dl = hud_dl;
             const float cx = (image_min.x + image_max.x) * 0.5f;
-            const float mfs = ImGui::GetFontSize() * 1.35f * hud_k;
+            const float mfs = ImGui::GetFontSize() * 1.35f * hud_k * schizo::editor::play_settings().text_size;
             const schizo::editor::UiText line(msg.text, mfs);
             const ImVec2 ts = line.extent;
             const ImVec2 p(cx - ts.x * 0.5f, ui_menu_up ? image_max.y - 18.0f - ts.y : image_min.y + 60.0f);
@@ -2324,7 +2329,7 @@ static void DrawPlayHud(EditorState& editor_state, ImDrawList* hud_dl, ImVec2 im
         ImDrawList* dl = hud_dl;
         const float cx = (image_min.x + image_max.x) * 0.5f;
         if (!lh.prompt.empty() && !ui_menu_up) {
-            const float pfs = ImGui::GetFontSize() * 1.2f * hud_k;
+            const float pfs = ImGui::GetFontSize() * 1.2f * hud_k * schizo::editor::play_settings().text_size;
             const schizo::editor::UiText line(lh.prompt, pfs);
             const ImVec2 ts = line.extent;
             const ImVec2 p(cx - ts.x * 0.5f, (image_min.y + image_max.y) * 0.5f + 44.0f * hud_k);
@@ -2334,11 +2339,8 @@ static void DrawPlayHud(EditorState& editor_state, ImDrawList* hud_dl, ImVec2 im
         }
         if (lh.player_dead) {
             dl->AddRectFilled(image_min, image_max, schizo::editor::hud32(60, 0, 0, 90));
-            const char* msg = "You died";
-            const float dfs = ImGui::GetFontSize() * 2.0f * hud_k;
-            const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(dfs, FLT_MAX, 0.0f, msg);
-            dl->AddText(ImGui::GetFont(), dfs, ImVec2(cx - ts.x * 0.5f, (image_min.y + image_max.y) * 0.5f - ts.y),
-                        schizo::editor::hud32(255, 220, 220, 255), msg);
+            const schizo::editor::UiText line(schizo::editor::game_texts().shown(schizo::ui::engine_says("engine.died")), ImGui::GetFontSize() * 2.0f * hud_k);
+            line.draw(dl, ImVec2(cx - line.extent.x * 0.5f, (image_min.y + image_max.y) * 0.5f - line.extent.y), schizo::editor::hud32(255, 220, 220, 255));
         }
     }
     // Stamina, when the player's Movement limits it and it is not full.
@@ -9012,12 +9014,13 @@ int main(int argc, char** argv) {
                     if (src.rfind("key.", 0) == 0) {
                         const std::string a = src.substr(4);
                         v.found = true;
-                        v.text = ps.rebinding == a ? "press a key..." : ps.button_name(a);
-                        if (v.text.empty()) v.text = "None";
+                        v.text = ps.rebinding == a ? schizo::ui::engine_says("engine.press_a_key") : ps.button_name(a);
+                        if (v.text.empty()) v.text = schizo::ui::engine_says("engine.no_key");
                         return v;
                     }
                     if (src.rfind("setting.", 0) == 0) {
                         v.text = ps.get(src.substr(8));
+                        if (const char* id = schizo::ui::engine_text_id("engine.value.", v.text)) v.text = schizo::ui::engine_says(id);
                         v.found = !v.text.empty();
                         return v;
                     }
@@ -9046,7 +9049,7 @@ int main(int argc, char** argv) {
                                     for (const auto& r : n->prerequisites)
                                         if (!got || !schizo::ecs::skill_unlocked(*got, r)) needs_met = false;
                                 }
-                            v.text = state == 2 ? "Learned" : (state == 1 || needs_met) ? "Learn (" + std::to_string(cost) + " pt)" : "Locked";
+                            v.text = state == 2 ? schizo::ui::engine_says("engine.skill.learned") : (state == 1 || needs_met) ? schizo::ui::engine_says("engine.skill.learn", {std::to_string(cost)}) : schizo::ui::engine_says("engine.skill.locked");
                         }
                         return v;
                     }
@@ -10639,6 +10642,15 @@ int main(int argc, char** argv) {
             // Build ImGui frame (no GPU commands yet)
             // ------------------------------------------------------------
             PressTestKeys(editor_state, glfw_window, frame_count);
+            {
+                // The letters of the game's texts: the project's own face, and what the last frame lacked.
+                static std::string fonts_of = "?";
+                if (fonts_of != editor_state.project.project_dir) {
+                    fonts_of = editor_state.project.project_dir;
+                    schizo::editor::open_game_fonts(schizo::editor::utf8_path(fonts_of));
+                }
+                schizo::editor::load_missing_letters(schizo::editor::game_texts().language());
+            }
             { GWS_PROFILE_ZONE("imgui_begin"); imgui->begin_frame(); }
 
             if (stress_click) {
@@ -10710,20 +10722,20 @@ int main(int argc, char** argv) {
                                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                                  ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
                     ImGui::SetWindowFontScale(1.5f * k);
-                    ImGui::TextUnformatted("Paused");
+                    ImGui::TextUnformatted(schizo::editor::game_texts().shown(schizo::ui::engine_says("engine.paused")).c_str());
                     ImGui::SetWindowFontScale(1.2f * k);
                     const ImVec2 bs(260.0f * k, 0.0f);
-                    if (ImGui::Button("Resume", bs)) editor_state.game_pause_open = false;
-                    if (ImGui::Button("Quit game", bs)) glfwSetWindowShouldClose(glfw_window, GLFW_TRUE);
+                    if (ImGui::Button(schizo::editor::game_texts().shown(schizo::ui::engine_says("engine.resume")).c_str(), bs)) editor_state.game_pause_open = false;
+                    if (ImGui::Button(schizo::editor::game_texts().shown(schizo::ui::engine_says("engine.quit")).c_str(), bs)) glfwSetWindowShouldClose(glfw_window, GLFW_TRUE);
                     ImGui::SetWindowFontScale(1.0f);
-                    if (ImGui::Checkbox("Record the next games for error reports", &render_settings.record_play)) schizo::editor::save_render_settings(render_settings);
+                    if (ImGui::Checkbox(schizo::editor::game_texts().shown(schizo::ui::engine_says("engine.record_games")).c_str(), &render_settings.record_play)) schizo::editor::save_render_settings(render_settings);
                     if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("What you press is written to a file on this computer. If the game crashes, a copy of it\n"
-                                          "lies beside the error report. Nothing is sent by itself. Loading may stutter more.");
+                        ImGui::SetTooltip("%s", schizo::editor::game_texts().shown(schizo::ui::engine_says("engine.record_games_about")).c_str());
                     ImGui::End();
                     ImGui::PopStyleVar(2);
                 } else if (editor_state.play_cursor_released_by_escape) {
-                    const char* hint = "Click to resume input";
+                    const std::string click_to_play = schizo::editor::game_texts().shown(schizo::ui::engine_says("engine.click_to_play"));
+                    const char* hint = click_to_play.c_str();
                     const ImVec2 text_size = ImGui::CalcTextSize(hint);
                     const ImVec2 center(gio.DisplaySize.x * 0.5f, gio.DisplaySize.y * 0.5f);
                     ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
@@ -13043,6 +13055,26 @@ int main(int argc, char** argv) {
             // The listener defaults to the editor camera (basis from the view
             // matrix rows: right/up/-forward in world) when no AudioListener
             // entity is active.
+            {
+                // The menus read aloud, and what E would do, for a player who asked for it.
+                static schizo::editor::ReadAloud voice;
+                static std::string menu, on;
+                const auto& ps = schizo::editor::play_settings();
+                const bool reads = ps.read_menus && !on_the_way && editor_state.scene_playback_manager && editor_state.scene_playback_manager->IsPlaying();
+                if (!reads) { if (!menu.empty() || !on.empty() || !voice.said().empty()) { menu.clear(); on.clear(); voice.stop(); } }
+                else {
+                    const auto [file, name] = schizo::editor::play_ui().menu_name();
+                    std::string now = file.empty() ? schizo::editor::game_texts().shown(editor_state.play_loop.hud().prompt) : schizo::editor::play_ui().spoken();
+                    const bool opened = file != menu;
+                    if (opened || (now != on && !now.empty())) {
+                        std::string text = opened && !file.empty() ? name + (now.empty() ? "" : ". " + now) : now;
+                        if (std::getenv("GWS_TEST_NO_VOICE") && !text.empty()) spdlog::info("[read] {}", text);
+                        voice.say(std::move(text), schizo::editor::game_texts().language().empty() ? "en" : schizo::editor::game_texts().language());
+                    }
+                    menu = file;
+                    on = now;
+                }
+            }
             if (audio.running()) {
                 static std::optional<bool> was_mute;      // not a minute of sounds in two seconds
                 if (on_the_way != was_mute.has_value())

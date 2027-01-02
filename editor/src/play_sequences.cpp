@@ -8,10 +8,12 @@
 #include "ecs_bridge.h"
 #include "entity.h"
 #include "game_texts.h"
+#include "play_settings.h"
 #include "profiler/profiler.h"
 #include "scene.h"
 #include "scene_playback_manager.h"
 #include "transform.h"
+#include "ui_text.h"
 
 #include <glm/gtc/quaternion.hpp>
 #include <imgui.h>
@@ -148,34 +150,15 @@ void PlaySequences::draw(ImDrawList* dl, const ImVec2& from, const ImVec2& to, c
     if (const auto* c = seq_.caption_at(time_)) {
         std::string text = c->text;
         game_texts().table().fill(text);
-        const float size = 30.0f * k, wrap = (to.x - from.x) * 0.7f;
-        ImFont* font = ImGui::GetFont();
-        // Line by line, each in the middle.
-        std::vector<std::string> lines;
-        for (size_t at = 0; at <= text.size();) {
-            const size_t end = std::min(text.find('\n', at), text.size());
-            const char *b = text.data() + at, *e = text.data() + end;
-            do {
-                const char* cut = font->CalcWordWrapPosition(size, b, e, wrap);
-                if (cut == b) cut = e;
-                lines.emplace_back(b, cut);
-                b = cut;
-                while (b < e && *b == ' ') ++b;
-            } while (b < e);
-            at = end + 1;
-        }
-        float y = to.y - 90.0f * k - size * 1.2f * static_cast<float>(lines.size());
-        for (const auto& line : lines) {
-            const ImVec2 wide = font->CalcTextSizeA(size, 1e6f, 0.0f, line.c_str());
-            const ImVec2 p(std::floor((from.x + to.x - wide.x) * 0.5f), std::floor(y));
-            for (const ImVec2 o : {ImVec2(-1, 1), ImVec2(1, 1), ImVec2(1, -1), ImVec2(-1, -1)})
-                dl->AddText(font, size, ImVec2(p.x + o.x * 1.5f * k, p.y + o.y * 1.5f * k), IM_COL32(0, 0, 0, 200), line.c_str());
-            dl->AddText(font, size, p, IM_COL32(255, 255, 255, 255), line.c_str());
-            y += size * 1.2f;
-        }
+        // Line by line, each in the middle, with a dark edge.
+        const UiText line(text, 30.0f * k * play_settings().text_size, false, (to.x - from.x) * 0.7f);
+        const ImVec2 p(std::floor((from.x + to.x - line.extent.x) * 0.5f), std::floor(to.y - 90.0f * k - line.extent.y));
+        for (const ImVec2 o : {ImVec2(-1, 1), ImVec2(1, 1), ImVec2(1, -1), ImVec2(-1, -1)})
+            line.draw(dl, ImVec2(p.x + o.x * 1.5f * k, p.y + o.y * 1.5f * k), IM_COL32(0, 0, 0, 200), ui::UiAlign::Center, nullptr, true);
+        line.draw(dl, p, IM_COL32(255, 255, 255, 255), ui::UiAlign::Center);
     }
     if (seq_.skippable && !watched_ && held_ > 0.0f) {       // said once the key is touched, so nobody has to look at it
-        const std::string text = key.empty() ? std::string("Skip") : "Hold " + key + " to skip";
+        const std::string text = game_texts().shown(key.empty() ? ui::engine_says("engine.skip_no_key") : ui::engine_says("engine.skip", {key}));
         const float size = 20.0f * k;
         const ImVec2 wide = ImGui::GetFont()->CalcTextSizeA(size, 1e6f, 0.0f, text.c_str());
         const ImVec2 p(to.x - wide.x - 30.0f * k, to.y - 50.0f * k);

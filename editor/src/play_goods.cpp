@@ -59,14 +59,14 @@ std::string goal_lines(const ecs::QuestDef& d, const ecs::QuestProgress& p) {
 }
 std::string reward_lines(const ecs::QuestDef& d) {
     std::string out;
-    if (d.money > 0.0f) out += "\n" + number(d.money) + " Gold";
-    if (d.xp > 0.0f) out += "\n" + number(d.xp) + " XP";
+    if (d.money > 0.0f) out += "\n" + number(d.money) + " {text.engine.gold}";
+    if (d.xp > 0.0f) out += "\n" + ui::engine_says("engine.quest.xp", {number(d.xp)});
     for (const auto& r : d.reputation) {
         const auto* f = ecs::find_faction(r.faction);
         out += "\n" + std::string(r.points > 0.0f ? "+" : "") + number(r.points) + " " + (f && !f->name.empty() ? f->name : r.faction);
     }
     for (const auto& i : d.items) out += "\n" + (i.quantity > 1 ? std::to_string(i.quantity) + " x " : std::string()) + item_name(i.item_id);
-    return out.empty() ? out : "\n\n<b>Reward</b>" + out;
+    return out.empty() ? out : "\n\n<b>{text.engine.quest.reward}</b>" + out;
 }
 ecs::Entity vendor_of(ecs::World& w, ecs::Entity player) {
     const auto* d = w.try_get<ecs::DealsWith>(player);
@@ -82,14 +82,14 @@ std::string store_state(ecs::World& w, ecs::Entity store) {
     const auto* m = w.try_get<ecs::Machine>(store);
     if (!m) return " ";
     const auto* r = ecs::find_recipe(m->recipe_id);
-    if (!r) return "It has no recipe";
-    if (!ecs::factory_powered(w)) return "<c=1,0.55,0.5>No power</>";
-    if (m->crafting && m->progress >= r->time) return "<c=1,0.8,0.4>It is full</>";
-    if (m->crafting) return "<c=0.6,0.95,0.65>At work: " + number(std::floor(100.0f * m->progress / std::max(0.05f, r->time))) + " %</>";
+    if (!r) return "{text.engine.store.no_recipe}";
+    if (!ecs::factory_powered(w)) return "<c=1,0.55,0.5>{text.engine.store.no_power}</>";
+    if (m->crafting && m->progress >= r->time) return "<c=1,0.8,0.4>{text.engine.store.full}</>";
+    if (m->crafting) return "<c=0.6,0.95,0.65>" + ui::engine_says("engine.store.at_work", {number(std::floor(100.0f * m->progress / std::max(0.05f, r->time)))}) + "</>";
     std::string out;
     for (const auto& in : r->inputs)
-        if (const int have = in_bag(w, store, in.item_id); have < in.quantity) out += (out.empty() ? "Needs " : ", ") + std::to_string(in.quantity - have) + " " + item_name(in.item_id);
-    return out.empty() ? " " : out;
+        if (const int have = in_bag(w, store, in.item_id); have < in.quantity) out += (out.empty() ? "" : ", ") + std::to_string(in.quantity - have) + " " + item_name(in.item_id);
+    return out.empty() ? " " : ui::engine_says("engine.store.needs", {out});
 }
 /// All of one kind from one bag into another, with rarity and all.
 bool hand_over(ecs::World& w, ecs::Entity from, ecs::Entity to, const std::string& id, int most) {
@@ -167,7 +167,7 @@ bool goods_value(ecs::World& w, ecs::Entity player, const std::string& source, u
     if (source == "station") {
         out.found = true;
         out.text  = ecs::station_of(w, player);
-        if (out.text.empty()) out.text = "By hand";
+        if (out.text.empty()) out.text = "{text.engine.craft.by_hand}";
         else out.text[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(out.text[0])));
         return true;
     }
@@ -178,7 +178,7 @@ bool goods_value(ecs::World& w, ecs::Entity player, const std::string& source, u
         out.found = true;
         if (store == ecs::null_entity) out.text = " ";
         else if (source == "store.state") out.text = store_state(w, store);
-        else out.text = d && !d->name.empty() ? d->name : w.has<ecs::Storage>(store) ? "Storage" : w.has<ecs::Machine>(store) ? "Machine" : "Store";
+        else out.text = d && !d->name.empty() ? d->name : w.has<ecs::Storage>(store) ? "{text.engine.store.storage}" : w.has<ecs::Machine>(store) ? "{text.engine.store.machine}" : "{text.engine.store.store}";
         return true;
     }
     if (source == "shop.name" || source == "shop.money") {
@@ -188,7 +188,7 @@ bool goods_value(ecs::World& w, ecs::Entity player, const std::string& source, u
         if (source == "shop.money") out.text = number(ecs::wallet_balance(w, player, v ? v->currency : "Gold")) + " " + (v ? v->currency : "Gold");
         else {
             const auto* d = v ? ecs::find_shop(v->shop) : nullptr;
-            out.text = d && !d->name.empty() ? d->name : "Shop";
+            out.text = d && !d->name.empty() ? d->name : "{text.engine.shop.title}";
         }
         return true;
     }
@@ -205,7 +205,7 @@ bool goods_rows(ecs::World& w, ecs::Entity player, const std::string& source, st
             if (a.at >= static_cast<int>(d->choices.size())) continue;
             ui::UiSlot s;
             s.id   = std::to_string(a.at);
-            s.name = game_texts().shown(a.at >= 0 ? d->choices[static_cast<std::size_t>(a.at)].says : l->to.empty() ? "Goodbye" : "Go on");
+            s.name = game_texts().shown(a.at >= 0 ? d->choices[static_cast<std::size_t>(a.at)].says : l->to.empty() ? "{text.engine.talk.goodbye}" : "{text.engine.talk.go_on}");
             s.can  = a.can;
             out.push_back(std::move(s));
         }
@@ -240,7 +240,7 @@ bool goods_rows(ecs::World& w, ecs::Entity player, const std::string& source, st
             ui::UiSlot s;
             s.id     = id;
             s.name   = d && !d->name.empty() ? d->name : id;
-            s.detail = "done";
+            s.detail = "{text.engine.quest.done}";
             if (d) s.info = d->about;
             out.push_back(std::move(s));
         }
@@ -254,7 +254,7 @@ bool goods_rows(ecs::World& w, ecs::Entity player, const std::string& source, st
             s.id     = f.id;
             s.name   = f.name.empty() ? f.id : f.name;
             s.icon   = f.icon;
-            s.detail = how == ecs::Standing::Hostile ? "<c=1,0.55,0.5>Enemy</>" : how == ecs::Standing::Friendly ? "<c=0.6,0.95,0.65>Friend</>" : "Neutral";
+            s.detail = how == ecs::Standing::Hostile ? "<c=1,0.55,0.5>{text.engine.faction.enemy}</>" : how == ecs::Standing::Friendly ? "<c=0.6,0.95,0.65>{text.engine.faction.friend}</>" : "{text.engine.faction.neutral}";
             s.stats  = number(r);
             s.can    = true;
             s.info   = f.about;
@@ -263,8 +263,8 @@ bool goods_rows(ecs::World& w, ecs::Entity player, const std::string& source, st
                 s.info += std::string(s.info.empty() ? "" : "\n\n") + "<b>" + title + "</>";
                 for (const auto& n : all) { const auto* o = ecs::find_faction(n.faction); s.info += "\n" + (o && !o->name.empty() ? o->name : n.faction); }
             };
-            names("Enemies", f.hostile);
-            names("Friends", f.friendly);
+            names("{text.engine.faction.enemies}", f.hostile);
+            names("{text.engine.faction.friends}", f.friendly);
             out.push_back(std::move(s));
         }
         return true;
@@ -294,14 +294,14 @@ bool goods_rows(ecs::World& w, ecs::Entity player, const std::string& source, st
             s.name = r.name.empty() ? r.id : r.name;
             s.can  = ecs::can_craft(w, player, r);
             s.info = r.about.empty() ? std::string() : r.about + "\n\n";
-            s.info += "<b>Uses</b>";
+            s.info += "<b>{text.engine.craft.uses}</b>";
             int often = r.inputs.empty() ? 1 : 9999;
             for (const auto& i : r.inputs) {
                 const int have = in_bag(w, player, i.item_id);
                 often = std::min(often, have / std::max(1, i.quantity));
                 s.info += "\n" + needs_line(item_name(i.item_id), have, i.quantity);
             }
-            s.info += "\n\n<b>Makes</b>";
+            s.info += "\n\n<b>{text.engine.craft.makes}</b>";
             for (const auto& o : r.outputs) {
                 s.info += "\n" + std::to_string(o.quantity) + " x " + item_name(o.item_id);
                 if (s.icon.empty()) s.icon = item_icon(o.item_id);
@@ -334,8 +334,8 @@ bool goods_rows(ecs::World& w, ecs::Entity player, const std::string& source, st
                 s.id     = g.item_id;
                 s.name   = item_name(g.item_id);
                 s.count  = std::max(0, g.stock);
-                s.detail = g.stock == 0 ? "sold out" : number(price);
-                s.stats  = g.stock > 0 ? std::to_string(g.stock) + " left" : "";
+                s.detail = g.stock == 0 ? "{text.engine.shop.sold_out}" : number(price);
+                s.stats  = g.stock > 0 ? ui::engine_says("engine.shop.left", {std::to_string(g.stock)}) : "";
                 s.icon   = item_icon(g.item_id);
                 s.can    = g.stock != 0 && price <= money;
                 if (d) { s.info = d->description; s.tier = d->rarity; }
@@ -425,7 +425,7 @@ std::string own_screen(const std::string& path) {
                "panel id=back anchor=center x=0 y=0 w=1320 h=820 color=0.045,0.06,0.085,0.97 radius=10 border=1,0.85,0.55,0.35 shadow=1\n"
                "label id=title anchor=center x=-330 y=-360 w=600 h=60 size=36 bold=1 text=\"" + title + "\"\n"
                "label id=side anchor=center x=300 y=-360 w=560 h=40 size=24 align=right text=\"" + right + "\"\n"
-               "button id=close anchor=center x=620 y=-368 w=44 h=44 size=24 text=\"x\" does=close color=0.12,0.15,0.2,0.9 hover=0.45,0.2,0.2,1 radius=8\n" + body;
+               "button id=close anchor=center x=620 y=-368 w=44 h=44 size=24 text=\"x\" name=\"{text.engine.use.close}\" does=close color=0.12,0.15,0.2,0.9 hover=0.45,0.2,0.2,1 radius=8\n" + body;
     };
     const std::string list = "color=0.02,0.03,0.045,0.8 selected=0.3,0.24,0.13,1 hover=0.14,0.16,0.2,1 radius=8 row=46 size=22 ";
     const std::string button = "h=56 size=24 bold=1 color=0.3,0.23,0.1,0.98 hover=0.45,0.34,0.14,1 radius=8 border=1,0.85,0.55,0.4 ";
@@ -435,28 +435,28 @@ std::string own_screen(const std::string& path) {
     };
     if (name == "shop.ui")
         return screen("{shop.name}", "<c=1,0.84,0.32>{shop.money}</>",
-                      "list id=goods first=1 bind=shop.goods anchor=center x=-325 y=5 w=590 h=600 " + list + "columns=\"name=For sale; stats=:110:right; detail=Price:110:right\"\n"
-                      "button id=buy does=\"buy goods\" enabled=goods.can anchor=center x=-325 y=354 w=590 " + button + "text=\"Buy  {goods.name}\"\n"
-                      "list id=bag first=1 bind=shop.bag anchor=center x=325 y=-95 w=590 h=400 " + list + "columns=\"name=Your bag; count=:80:right; detail=Pays:110:right\"\n"
+                      "list id=goods first=1 bind=shop.goods anchor=center x=-325 y=5 w=590 h=600 " + list + "columns=\"name={text.engine.shop.goods}; stats=:110:right; detail={text.engine.shop.price}:110:right\"\n"
+                      "button id=buy does=\"buy goods\" enabled=goods.can anchor=center x=-325 y=354 w=590 " + button + "text=\"{text.engine.shop.buy}\"\n"
+                      "list id=bag first=1 bind=shop.bag anchor=center x=325 y=-95 w=590 h=400 " + list + "columns=\"name={text.engine.bag}; count=:80:right; detail={text.engine.shop.pays}:110:right\"\n"
                       "label id=goods_info anchor=center x=325 y=205 w=570 h=160 size=20 wrap=1 color=0.82,0.86,0.92,1 text=\"{goods.info}\"\n"
-                      "button id=sell does=\"sell bag\" enabled=bag.can anchor=center x=325 y=354 w=590 " + button + "text=\"Sell  {bag.name}\"\n");
+                      "button id=sell does=\"sell bag\" enabled=bag.can anchor=center x=325 y=354 w=590 " + button + "text=\"{text.engine.shop.sell}\"\n");
     if (name == "crafting.ui")
-        return screen("{station}", "", "list id=recipes first=1 bind=player.recipes anchor=center x=-280 y=60 w=680 h=640 " + list + "columns=\"name=Recipe; detail=Can make:140:right\"\n" + card("recipes") +
-                      "button id=craft does=\"craft recipes\" enabled=recipes.can anchor=center x=360 y=350 w=520 " + button + "text=\"Make it\"\n");
+        return screen("{station}", "", "list id=recipes first=1 bind=player.recipes anchor=center x=-280 y=60 w=680 h=640 " + list + "columns=\"name={text.engine.craft.recipe}; detail={text.engine.craft.can_make}:140:right\"\n" + card("recipes") +
+                      "button id=craft does=\"craft recipes\" enabled=recipes.can anchor=center x=360 y=350 w=520 " + button + "text=\"{text.engine.craft.make}\"\n");
     if (name == "journal.ui")
-        return screen("Quests", "", "list id=quests first=1 bind=player.quests anchor=center x=-280 y=60 w=680 h=640 " + list + "columns=\"name=Quest; stats=Step:110:right; detail=:130:right\"\n" + card("quests") +
-                      "button id=follow does=\"follow quests\" enabled=quests.can anchor=center x=230 y=350 w=250 " + button + "text=\"Follow\"\n"
-                      "button id=drop does=\"drop quests\" enabled=quests.can anchor=center x=495 y=350 w=250 " + button + "text=\"Give up\"\n");
+        return screen("{text.engine.quest.title}", "", "list id=quests first=1 bind=player.quests anchor=center x=-280 y=60 w=680 h=640 " + list + "columns=\"name={text.engine.quest.quest}; stats={text.engine.quest.step}:110:right; detail=:130:right\"\n" + card("quests") +
+                      "button id=follow does=\"follow quests\" enabled=quests.can anchor=center x=230 y=350 w=250 " + button + "text=\"{text.engine.quest.follow}\"\n"
+                      "button id=drop does=\"drop quests\" enabled=quests.can anchor=center x=495 y=350 w=250 " + button + "text=\"{text.engine.quest.drop}\"\n");
     if (name == "storage.ui")
         return screen("{store.name}", "{store.state}",
-                      "list id=inside first=1 bind=store.items anchor=center x=-325 y=5 w=590 h=600 " + list + "columns=\"name=Inside; count=:110:right\"\n"
-                      "button id=take does=\"take inside\" enabled=inside.can anchor=center x=-475 y=354 w=290 " + button + "text=\"Take\"\n"
-                      "button id=take_all does=\"take_all inside\" enabled=inside.can anchor=center x=-175 y=354 w=290 " + button + "text=\"Take all\"\n"
-                      "list id=bag first=1 bind=store.bag anchor=center x=325 y=5 w=590 h=600 " + list + "columns=\"name=Your bag; count=:110:right\"\n"
-                      "button id=put does=\"put bag\" enabled=bag.can anchor=center x=325 y=354 w=590 " + button + "text=\"Put in\"\n");
+                      "list id=inside first=1 bind=store.items anchor=center x=-325 y=5 w=590 h=600 " + list + "columns=\"name={text.engine.store.inside}; count=:110:right\"\n"
+                      "button id=take does=\"take inside\" enabled=inside.can anchor=center x=-475 y=354 w=290 " + button + "text=\"{text.engine.store.take}\"\n"
+                      "button id=take_all does=\"take_all inside\" enabled=inside.can anchor=center x=-175 y=354 w=290 " + button + "text=\"{text.engine.store.take_all}\"\n"
+                      "list id=bag first=1 bind=store.bag anchor=center x=325 y=5 w=590 h=600 " + list + "columns=\"name={text.engine.bag}; count=:110:right\"\n"
+                      "button id=put does=\"put bag\" enabled=bag.can anchor=center x=325 y=354 w=590 " + button + "text=\"{text.engine.store.put}\"\n");
     if (name == "build.ui")
-        return screen("Build", "", "list id=buildings first=1 bind=player.buildings anchor=center x=-280 y=60 w=680 h=640 " + list + "columns=\"name=Building; detail=:200; stats=Have it all:130:right\"\n" + card("buildings") +
-                      "button id=build does=\"build buildings\" enabled=buildings.can anchor=center x=360 y=350 w=520 " + button + "text=\"Choose a place\"\n");
+        return screen("{text.engine.build.title}", "", "list id=buildings first=1 bind=player.buildings anchor=center x=-280 y=60 w=680 h=640 " + list + "columns=\"name={text.engine.build.building}; detail=:200; stats={text.engine.build.have_all}:130:right\"\n" + card("buildings") +
+                      "button id=build does=\"build buildings\" enabled=buildings.can anchor=center x=360 y=350 w=520 " + button + "text=\"{text.engine.build.choose}\"\n");
     if (name == "build_hud.ui")
         return "ui layer=2\n"
                "label id=what anchor=bottom y=-284 w=900 h=40 size=28 bold=1 shadow=1 align=center color=1,0.92,0.7,1 text=\"{build.name}\"\n"
@@ -465,18 +465,18 @@ std::string own_screen(const std::string& path) {
     if (name == "vehicle_hud.ui")
         return "ui layer=1\n"
                "label id=speed anchor=bottom_right x=-150 y=-120 w=260 h=100 size=84 bold=1 shadow=1 align=right text=\"{vehicle.speed}\"\n"
-               "label id=unit anchor=bottom_right x=-60 y=-128 w=80 h=40 size=24 shadow=1 align=left color=0.75,0.8,0.86,1 text=\"km/h\"\n"
+               "label id=unit anchor=bottom_right x=-60 y=-128 w=80 h=40 size=24 shadow=1 align=left color=0.75,0.8,0.86,1 text=\"{text.engine.drive.unit}\"\n"
                "bar id=boost anchor=bottom_right x=-60 y=-92 w=340 h=14 bind=vehicle.boost color=1,0.72,0.2,1\n"
                "label id=keys anchor=bottom_right x=-60 y=-50 w=700 h=34 size=20 shadow=1 align=right text=\"{vehicle.keys}\"\n";
     if (name == "race_hud.ui")
         return "ui layer=1\n"
                "label id=track anchor=top y=24 w=700 h=36 size=24 shadow=1 align=center color=1,0.92,0.7,1 text=\"{race.name}\"\n"
                "label id=time anchor=top y=58 w=700 h=60 size=48 bold=1 shadow=1 align=center text=\"{race.time}\"\n"
-               "label id=lap anchor=top y=122 w=700 h=34 size=24 shadow=1 align=center text=\"Lap {race.lap}     {race.lap_time}     Best {race.best}\"\n"
+               "label id=lap anchor=top y=122 w=700 h=34 size=24 shadow=1 align=center text=\"{text.engine.race.lap}\"\n"
                "label id=rank anchor=top y=160 w=700 h=44 size=34 bold=1 shadow=1 align=center text=\"{race.rank}\"\n"
                "label id=state anchor=center y=-160 w=1000 h=80 size=60 bold=1 shadow=1 align=center color=1,0.86,0.4,1 text=\"{race.state}\"\n";
     if (name == "factions.ui")
-        return screen("Factions", "", "list id=factions first=1 bind=player.factions anchor=center x=-280 y=60 w=680 h=640 " + list + "columns=\"name=Faction; stats=Reputation:140:right; detail=:130:right\"\n" + card("factions"));
+        return screen("{text.engine.faction.title}", "", "list id=factions first=1 bind=player.factions anchor=center x=-280 y=60 w=680 h=640 " + list + "columns=\"name={text.engine.faction.faction}; stats={text.engine.faction.reputation}:140:right; detail=:130:right\"\n" + card("factions"));
     const std::string field = "h=46 size=21 radius=8 border=1,0.85,0.55,0.3 ";
     if (name == "players.ui") {
         const auto two = [&](int y, const std::string& a, const std::string& ta, const std::string& on_a, const std::string& b, const std::string& tb, const std::string& on_b) {
@@ -485,42 +485,42 @@ std::string own_screen(const std::string& path) {
             };
             return one(226, a, ta, on_a) + (b.empty() ? std::string() : one(494, b, tb, on_b));
         };
-        return screen("Players", "", "list id=players first=1 bind=social.players anchor=center x=-280 y=60 w=680 h=640 " + list + "columns=\"name=Name; detail=Guild:220; stats=:170:right\"\n"
+        return screen("{text.engine.players.title}", "", "list id=players first=1 bind=social.players anchor=center x=-280 y=60 w=680 h=640 " + list + "columns=\"name={text.engine.players.name}; detail={text.engine.players.guild}:220; stats=:170:right\"\n"
                       "label id=who anchor=center x=360 y=-278 w=520 h=40 size=28 bold=1 text=\"{players.name}\"\n"
                       "label id=who_info anchor=center x=360 y=-244 w=520 h=30 size=20 color=0.82,0.86,0.92,1 text=\"{players.info}\"\n" +
-                      two(-194, "trade players", "Trade", "players.can_trade", "whisper players", "Whisper", "players.can_whisper") +
-                      two(-130, "party_invite players", "Invite to party", "players.can_party", "party_kick players", "Out of the party", "players.can_party_kick") +
-                      two(-66, "guild_invite players", "Invite to guild", "players.can_guild", "guild_kick players", "Out of the guild", "players.can_guild_kick") +
-                      two(-2, "guild_rank players", "Officer or not", "players.can_guild_rank", "", "", "") +
+                      two(-194, "trade players", "{text.engine.use.trade}", "players.can_trade", "whisper players", "{text.engine.players.whisper}", "players.can_whisper") +
+                      two(-130, "party_invite players", "{text.engine.players.party_invite}", "players.can_party", "party_kick players", "{text.engine.players.party_kick}", "players.can_party_kick") +
+                      two(-66, "guild_invite players", "{text.engine.players.guild_invite}", "players.can_guild", "guild_kick players", "{text.engine.players.guild_kick}", "players.can_guild_kick") +
+                      two(-2, "guild_rank players", "{text.engine.players.guild_rank}", "players.can_guild_rank", "", "", "") +
                       "label id=asked anchor=center x=360 y=62 w=520 h=34 size=21 color=1,0.92,0.7,1 text=\"{social.asked}\"\n" +
-                      two(112, "accept", "Yes", "social.can_answer", "decline", "No", "social.can_answer") +
-                      two(196, "party_leave", "Leave party", "social.in_party", "guild_leave", "Leave guild", "social.in_guild") +
-                      "label id=name_title anchor=center x=180 y=270 w=160 h=40 size=21 text=\"Your name\"\n"
-                      "input id=my_name anchor=center x=440 y=270 w=360 max=24 keep=1 bind=setting.player_name hint=\"Type a name\" does=name " + field + "\n"
-                      "label id=guild_title anchor=center x=180 y=326 w=160 h=40 size=21 text=\"New guild\"\n"
-                      "input id=new_guild anchor=center x=440 y=326 w=360 max=24 hint=\"Its name\" does=guild_found " + field + "\n");
+                      two(112, "accept", "{text.engine.players.yes}", "social.can_answer", "decline", "{text.engine.players.no}", "social.can_answer") +
+                      two(196, "party_leave", "{text.engine.players.party_leave}", "social.in_party", "guild_leave", "{text.engine.players.guild_leave}", "social.in_guild") +
+                      "label id=name_title anchor=center x=180 y=270 w=160 h=40 size=21 text=\"{text.engine.players.your_name}\"\n"
+                      "input id=my_name anchor=center x=440 y=270 w=360 max=24 keep=1 bind=setting.player_name hint=\"{text.engine.players.type_name}\" does=name " + field + "\n"
+                      "label id=guild_title anchor=center x=180 y=326 w=160 h=40 size=21 text=\"{text.engine.players.new_guild}\"\n"
+                      "input id=new_guild anchor=center x=440 y=326 w=360 max=24 hint=\"{text.engine.players.its_name}\" does=guild_found " + field + "\n");
     }
     if (name == "trade.ui")
-        return screen("Trade with {trade.with}", "{trade.state}",
-                      "list id=bag first=1 bind=trade.bag anchor=center x=-432 y=5 w=400 h=600 " + list + "columns=\"name=Your bag; count=:80:right\"\n"
-                      "button id=put does=\"trade_put bag\" enabled=bag.can anchor=center x=-534 y=354 w=196 " + button + "text=\"Offer all\"\n"
-                      "button id=one does=\"trade_one bag\" enabled=bag.can anchor=center x=-330 y=354 w=196 " + button + "text=\"Offer one\"\n"
-                      "list id=mine first=1 bind=trade.mine anchor=center x=0 y=-35 w=400 h=520 " + list + "columns=\"name=You give; count=:80:right\"\n"
-                      "label id=money_title anchor=center x=-120 y=258 w=160 h=40 size=21 text=\"Money: {trade.mine_money}\"\n"
-                      "input id=money numbers=1 max=9 anchor=center x=90 y=258 w=220 hint=\"How much\" does=trade_money " + field + "\n"
-                      "button id=back does=\"trade_back mine\" enabled=mine.can anchor=center x=0 y=354 w=400 " + button + "text=\"Take back\"\n"
-                      "list id=theirs first=1 bind=trade.theirs anchor=center x=432 y=-35 w=400 h=520 " + list + "columns=\"name=You get; count=:80:right\"\n"
-                      "label id=their_money anchor=center x=432 y=258 w=380 h=40 size=21 text=\"Money: {trade.their_money}\"\n"
-                      "button id=agree does=trade_agree enabled=trade.can_agree anchor=center x=432 y=354 w=400 " + button + "text=\"Agree\"\n");
+        return screen("{text.engine.trade.title}", "{trade.state}",
+                      "list id=bag first=1 bind=trade.bag anchor=center x=-432 y=5 w=400 h=600 " + list + "columns=\"name={text.engine.bag}; count=:80:right\"\n"
+                      "button id=put does=\"trade_put bag\" enabled=bag.can anchor=center x=-534 y=354 w=196 " + button + "text=\"{text.engine.trade.offer_all}\"\n"
+                      "button id=one does=\"trade_one bag\" enabled=bag.can anchor=center x=-330 y=354 w=196 " + button + "text=\"{text.engine.trade.offer_one}\"\n"
+                      "list id=mine first=1 bind=trade.mine anchor=center x=0 y=-35 w=400 h=520 " + list + "columns=\"name={text.engine.trade.give}; count=:80:right\"\n"
+                      "label id=money_title anchor=center x=-120 y=258 w=160 h=40 size=21 text=\"{text.engine.trade.my_money}\"\n"
+                      "input id=money numbers=1 max=9 anchor=center x=90 y=258 w=220 hint=\"{text.engine.trade.how_much}\" does=trade_money " + field + "\n"
+                      "button id=back does=\"trade_back mine\" enabled=mine.can anchor=center x=0 y=354 w=400 " + button + "text=\"{text.engine.trade.back}\"\n"
+                      "list id=theirs first=1 bind=trade.theirs anchor=center x=432 y=-35 w=400 h=520 " + list + "columns=\"name={text.engine.trade.get}; count=:80:right\"\n"
+                      "label id=their_money anchor=center x=432 y=258 w=380 h=40 size=21 text=\"{text.engine.trade.their_money}\"\n"
+                      "button id=agree does=trade_agree enabled=trade.can_agree anchor=center x=432 y=354 w=400 " + button + "text=\"{text.engine.trade.agree}\"\n");
     if (name == "boards.ui")
-        return screen("Leaderboards", "", "list id=boards first=1 bind=social.boards anchor=center x=-280 y=60 w=680 h=640 " + list + "columns=\"name=Leaderboard; detail=Best:170:right\"\n" + card("boards"));
+        return screen("{text.engine.boards.title}", "", "list id=boards first=1 bind=social.boards anchor=center x=-280 y=60 w=680 h=640 " + list + "columns=\"name={text.engine.boards.board}; detail={text.engine.boards.best}:170:right\"\n" + card("boards"));
     if (name == "chat.ui")
         return "ui layer=3\n"
                "label id=lines anchor=bottom_left x=28 y=-150 w=720 h=250 size=21 wrap=1 shadow=1 text=\"{chat.lines}\"\n";
     if (name == "chat_input.ui")
         return "ui modal layer=60\n"
-               "input id=line anchor=bottom_left x=28 y=-90 w=720 max=200 focus=1 closes=1 does=say hint=\"Say something\" " + field + "\n"
-               "label id=help anchor=bottom_left x=30 y=-60 w=720 h=26 size=17 shadow=1 color=0.8,0.83,0.88,1 text=\"/p party   /g guild   /n near   /w name\"\n";
+               "input id=line anchor=bottom_left x=28 y=-90 w=720 max=200 focus=1 closes=1 does=say hint=\"{text.engine.chat.hint}\" " + field + "\n"
+               "label id=help anchor=bottom_left x=30 y=-60 w=720 h=26 size=17 shadow=1 color=0.8,0.83,0.88,1 text=\"{text.engine.chat.help}\"\n";
     if (name == "party_hud.ui")
         return "ui layer=1\n"
                "label id=party anchor=left x=28 y=-120 w=420 h=220 size=22 wrap=1 shadow=1 text=\"{social.party}\"\n"
@@ -531,14 +531,14 @@ std::string own_screen(const std::string& path) {
                "label id=name anchor=bottom x=-20 y=-384 w=1140 h=40 size=27 bold=1 color=1,0.92,0.7,1 text=\"{talk.name}\"\n"
                "label id=text anchor=bottom x=0 y=-252 w=1180 h=116 size=24 wrap=1 text=\"{talk.text}\"\n"
                "list id=answers bind=talk.answers does=talk anchor=bottom x=0 y=-56 w=1180 h=184 " + list + "columns=\"name=\"\n"
-               "button id=leave anchor=bottom x=588 y=-392 w=40 h=40 size=22 text=\"x\" does=close color=0.12,0.15,0.2,0.9 hover=0.45,0.2,0.2,1 radius=8\n";
+               "button id=leave anchor=bottom x=588 y=-392 w=40 h=40 size=22 text=\"x\" name=\"{text.engine.use.close}\" does=close color=0.12,0.15,0.2,0.9 hover=0.45,0.2,0.2,1 radius=8\n";
     if (name == "map.ui")
         return "ui modal layer=45\n"
                "panel id=dim anchor=fill color=0,0,0,0.6\n"
                "map id=map anchor=center x=0 y=8 w=1680 h=900 range=whole names=1 icon=26 color=0.05,0.065,0.09,0.97 radius=10 border=1,0.85,0.55,0.35\n"
-               "label id=title anchor=center x=-540 y=-476 w=600 h=50 size=32 bold=1 shadow=1 text=\"Map\"\n"
-               "label id=hint anchor=center x=370 y=-474 w=820 h=40 size=20 align=right color=0.8,0.84,0.9,1 text=\"Wheel: nearer    Pull: move    Click: mark a place\"\n"
-               "button id=close anchor=center x=816 y=-476 w=44 h=44 size=24 text=\"x\" does=close color=0.12,0.15,0.2,0.9 hover=0.45,0.2,0.2,1 radius=8\n";
+               "label id=title anchor=center x=-540 y=-476 w=600 h=50 size=32 bold=1 shadow=1 text=\"{text.engine.map.title}\"\n"
+               "label id=hint anchor=center x=370 y=-474 w=820 h=40 size=20 align=right color=0.8,0.84,0.9,1 text=\"{text.engine.map.help}\"\n"
+               "button id=close anchor=center x=816 y=-476 w=44 h=44 size=24 text=\"x\" name=\"{text.engine.use.close}\" does=close color=0.12,0.15,0.2,0.9 hover=0.45,0.2,0.2,1 radius=8\n";
     if (name == "minimap.ui")
         return "ui layer=1\n"
                "map id=minimap anchor=top_right x=-24 y=24 w=236 h=236 round=1 turn=1 icon=20 color=0.05,0.065,0.09,0.8 border=1,0.85,0.55,0.55\n";

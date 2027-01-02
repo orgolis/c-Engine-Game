@@ -115,6 +115,7 @@ constexpr Prop kButton[] = {
     {"bold", "Bold", 'f', "0"},
     {"shadow", "Shadow", 'f', "0", "Dark under the letters"},
     {"enabled", "Works while", 'b', "", "Grey unless this value is above 0"},
+    {"name", "Said aloud as", 't', "", "For players who have menus read to them: what this is, when its text does not say it (\"x\")"},
 };
 constexpr Prop kBar[] = {
     {"bind", "Shows", 'b', "", "player.Health, or any other live value"},
@@ -134,6 +135,7 @@ constexpr Prop kSlots[] = {
     {"selected", "Picked cell", 'c', "0.32,0.42,0.62,0.98"},
     {"frame", "Frame of a marked cell", 'c', "1,0.78,0.3,0.95"},
     {"hover_preview", "The mouse picks", 'f', "0", "What the mouse is over counts as picked"},
+    {"name", "Said aloud as", 't', "", "For players who have menus read to them: what this is, when its text does not say it (\"x\")"},
 };
 constexpr Prop kList[] = {
     {"bind", "Shows", 'b', "", "shop.goods, player.quests ... Without one it shows the lines below"},
@@ -150,6 +152,7 @@ constexpr Prop kList[] = {
     {"head_color", "Column titles", 'c', "0.75,0.8,0.88,0.9"},
     {"bar_color", "Scroll bar", 'c', "1,1,1,0.3"},
     {"hover_preview", "The mouse picks", 'f', "0", "What the mouse is over counts as picked"},
+    {"name", "Said aloud as", 't', "", "For players who have menus read to them: what this is, when its text does not say it (\"x\")"},
 };
 constexpr Prop kInput[] = {
     {"hint", "While empty", 't', "", "Stands there until somebody types"},
@@ -165,6 +168,7 @@ constexpr Prop kInput[] = {
     {"color", "Colour", 'c', "0.02,0.03,0.045,0.9"},
     {"text_color", "Text colour", 'c', "1,1,1,1"},
     {"hint_color", "Hint colour", 'c', "0.6,0.65,0.72,0.8"},
+    {"name", "Said aloud as", 't', "", "For players who have menus read to them: what this is, when its text does not say it (\"x\")"},
 };
 constexpr Prop kMap[] = {
     {"range", "Shows (m)", 't', "", "So many metres around the player, or: whole"},

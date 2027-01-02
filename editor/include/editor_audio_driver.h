@@ -17,6 +17,8 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include "play_subtitles.h"
+
 #include <cstdint>
 #include <functional>
 #include <unordered_map>
@@ -35,6 +37,8 @@ public:
     // "Play on Start" sources sound during play without mutating the component.
     void update(scene::Scene* scene, const gws::audio::Listener& listener_fallback,
                 const OcclusionFn& occ, float dt, bool play_mode) {
+        if (!play_mode) play_subtitles().clear();
+        else play_subtitles().update(dt, listener_fallback.position);
         if (!scene || !engine_.running()) return;
 
         // ---- Listener: first active AudioListener entity, else the fallback ----
@@ -72,7 +76,7 @@ public:
                 e->IsActiveInHierarchy() && (src->IsPlaying() || (play_mode && src->PlayOnStart()));
             const auto it = voices_.find(key);
             if (!want_play) {
-                if (it != voices_.end()) { engine_.stop(it->second); voices_.erase(it); }
+                if (it != voices_.end()) { engine_.stop(it->second); voices_.erase(it); play_subtitles().ended(key); }
                 continue;
             }
             seen_.insert(key);
@@ -116,6 +120,7 @@ public:
                 const gws::audio::VoiceId v = engine_.play(clip, p);
                 if (v != gws::audio::kInvalidVoice) {
                     voices_[key] = v;
+                    if (play_mode) play_subtitles().began(key, src->GetClipPath(), p.spatial ? &pos : nullptr, p.radius, p.pitch, p.looping);
                     spdlog::info("[audio] entity {} playing '{}' (gain {:.2f}, radius {:.1f}, {})",
                                  key, src->GetClipPath(), p.gain, p.radius,
                                  p.spatial ? "spatial" : "2D");
@@ -128,14 +133,16 @@ public:
         }
         // Release voices whose source stopped / was removed this frame.
         for (auto it = voices_.begin(); it != voices_.end();) {
-            if (!seen_.count(it->first)) { engine_.stop(it->second); it = voices_.erase(it); }
+            if (!seen_.count(it->first)) { engine_.stop(it->second); play_subtitles().ended(it->first); it = voices_.erase(it); }
             else ++it;
         }
     }
 
     /// A sound file once, at a place of the world or everywhere.
-    void once(const std::string& file, const glm::vec3* at) {
+    void once(const std::string& written, const glm::vec3* at) {
+        play_subtitles().began(play_subtitles().next_key(), written, at, 40.0f);
         if (!engine_.running()) return;
+        const std::string file = sound_for_language(written);
         const auto [it, fresh] = lines_.try_emplace(file, gws::audio::kInvalidClip);
         if (fresh && (it->second = engine_.load_file(file)) == gws::audio::kInvalidClip) spdlog::warn("[audio] '{}' cannot be played", file);
         if (it->second == gws::audio::kInvalidClip) return;
@@ -146,7 +153,8 @@ public:
     }
 
     /// A line of a dialogue: the one before it stops. "": silence.
-    void say(const std::string& file) {
+    void say(const std::string& written) {
+        const std::string file = sound_for_language(written);
         if (said_ != gws::audio::kInvalidVoice) engine_.stop(said_);
         said_ = gws::audio::kInvalidVoice;
         if (file.empty() || !engine_.running()) return;
@@ -170,13 +178,15 @@ private:
 
     // Resolve a source's clip by GUID, decoding the file once and caching it.
     gws::audio::ClipId clip_for(scene::AudioSourceComponent& src) {
-        const uint64_t guid = src.GetClipGuid();
+        uint64_t guid = src.GetClipGuid();
         if (!guid || src.GetClipPath().empty()) return gws::audio::kInvalidClip;
+        const std::string file = sound_for_language(src.GetClipPath());
+        if (file != src.GetClipPath()) guid ^= std::hash<std::string>{}(file);       // the same sound in another language
         const auto it = clips_.find(guid);
         if (it != clips_.end()) return it->second;   // may be a cached failure
-        const gws::audio::ClipId clip = engine_.load_file(src.GetClipPath());
+        const gws::audio::ClipId clip = engine_.load_file(file);
         if (clip == gws::audio::kInvalidClip)
-            spdlog::warn("[audio] failed to load clip: {}", src.GetClipPath());
+            spdlog::warn("[audio] failed to load clip: {}", file);
         clips_[guid] = clip;   // cache success OR failure (don't retry every frame)
         return clip;
     }

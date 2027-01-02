@@ -235,6 +235,50 @@ public:
         return {};
     }
 
+    /// The topmost menu, for a voice that reads: its file and what it is called.
+    std::pair<std::string, std::string> menu_name() const {
+        const schizo::ui::UiDocument* top = topmost();
+        if (!top) return {};
+        if (!top->name.empty()) return {top->path, game_texts().shown(top->name)};
+        const schizo::ui::Label* title = nullptr;
+        for (const auto& t : top->texts) if (t.label && t.label->visible && (!title || t.label->font_size > title->font_size)) title = t.label;
+        return {top->path, title ? title->text : std::string()};
+    }
+    /// What the pointer or the gamepad is on in the topmost menu, in words. "": nothing.
+    std::string spoken() const {
+        using namespace schizo::ui;
+        const UiDocument* top = topmost();
+        const Widget* w = top ? top->canvas.hovered() : nullptr;
+        if (!w) return {};
+        std::string name;
+        for (const auto& [id, widget] : top->ids) if (widget == w) if (const auto n = top->names.find(id); n != top->names.end()) name = game_texts().shown(n->second);
+        const auto add = [&](const std::string& more) { if (!more.empty() && more != " ") name += (name.empty() ? "" : ", ") + more; };
+        if (const auto* b = dynamic_cast<const Button*>(w)) { if (name.empty()) name = b->text; }
+        else if (const auto* i = dynamic_cast<const TextInput*>(w)) { if (name.empty()) name = i->hint; add(i->text); }
+        else if (const auto* l = dynamic_cast<const ListView*>(w)) {
+            if (l->pointed() < 0) return {};
+            const UiSlot& row = l->rows[static_cast<std::size_t>(l->pointed())];
+            name.clear();
+            if (l->columns.empty()) { add(row.name); if (row.count > 1) add(std::to_string(row.count)); add(row.detail); }
+            else for (const auto& c : l->columns) if (const std::string v = ListView::cell(row, c.what); !v.empty() && v != "-") add(c.what == "name" || c.title.empty() ? v : c.title + " " + v);
+            add(row.info);
+        } else if (const auto* g = dynamic_cast<const SlotGrid*>(w)) {
+            const int at = g->pointed();
+            if (at < 0) return {};
+            name.clear();
+            if (at >= static_cast<int>(g->slots.size()) || g->slots[static_cast<std::size_t>(at)].name.empty()) return game_texts().shown(engine_says("engine.read.empty"));
+            const UiSlot& s = g->slots[static_cast<std::size_t>(at)];
+            add(s.name); if (s.count > 1) add(std::to_string(s.count)); add(s.detail); add(s.info);
+        } else if (const auto* t = dynamic_cast<const SkillTreeView*>(w)) {
+            if (t->hovered < 0 || t->hovered >= static_cast<int>(t->nodes.size())) return {};
+            const UiTreeNode& n = t->nodes[static_cast<std::size_t>(t->hovered)];
+            add(n.name);
+            add(game_texts().shown(engine_says(n.state == 2 ? "engine.skill.learned" : n.state == 1 ? "engine.skill.click" : "engine.skill.locked")));
+            add(n.about);
+        }
+        return name;
+    }
+
     /// Lay out over the view [vmin, vmax], take the mouse when `pointer` (a
     /// modal document is shown and the cursor is over the view), and draw.
     void frame(ImDrawList* out, ImVec2 vmin, ImVec2 vmax, bool pointer) {
@@ -252,7 +296,7 @@ public:
         out->PushClipRect(vmin, vmax, true);
         for (auto& d : docs_) {
             d->canvas.layout(in.view_w, in.view_h);
-            for (auto& l : d->lists) l.list->tick(seconds);
+            for (auto& l : d->lists) { l.list->text_scale = larger; l.list->tick(seconds); }
             if (pad.on && d.get() == top_modal) {
                 d->canvas.pointer_step(pad.step, pad_at_ != d->path);
                 pad_at_ = d->path;
@@ -264,7 +308,7 @@ public:
                 if (in.keys & playtest::TapeFrame::Click) d->canvas.pointer_button(true);
                 if (in.keys & playtest::TapeFrame::Release) d->canvas.pointer_button(false);
             }
-            if (d->layer >= covered_below) draw(d->canvas.paint(), d->canvas.scale(), out, vmin);
+            if (d->layer >= covered_below) draw(d->canvas.paint(), d->canvas.scale(), out, vmin, larger);
         }
         type(top_modal, in);
         if (!pad.on || !top_modal) pad_at_.clear();
@@ -273,6 +317,7 @@ public:
         out->PopClipRect();
     }
 
+    float larger = 1.0f;                      // the player's text size
     float seconds = 0.0f;                     // how long this frame is, for what moves in a document
 
     /// The gamepad in a menu, this frame.
@@ -310,6 +355,11 @@ private:
     schizo::ui::UiDocument* find(const std::string& key) const {
         for (const auto& d : docs_) if (d->path == key) return d.get();
         return nullptr;
+    }
+    const schizo::ui::UiDocument* topmost() const {
+        const schizo::ui::UiDocument* top = nullptr;
+        for (const auto& d : docs_) if (d->modal) top = d.get();
+        return top;
     }
     const schizo::ui::TextInput* typed_into() const {
         const schizo::ui::UiDocument* top = nullptr;
@@ -373,7 +423,7 @@ private:
 
 public:
     /// Draws what a canvas painted, from `o` on (the designer shows a document without Play).
-    static void draw(const schizo::ui::UiDrawList& dl, float scale, ImDrawList* out, ImVec2 o) {
+    static void draw(const schizo::ui::UiDrawList& dl, float scale, ImDrawList* out, ImVec2 o, float larger = 1.0f) {
         for (const auto& c : dl) {
             const ImVec2 mn(o.x + c.rect.x, o.y + c.rect.y), mx(mn.x + c.rect.w, mn.y + c.rect.h);
             if (c.type == schizo::ui::UiCmdType::Rect) {
@@ -404,11 +454,11 @@ public:
             } else if (c.type == schizo::ui::UiCmdType::Unclip) {
                 out->PopClipRect();
             } else if (c.type == schizo::ui::UiCmdType::Text && !c.text.empty()) {
-                const float size = std::max(6.0f, c.font_size * scale);
-                const UiText t(c.text, size, c.bold, c.wrap ? c.rect.w : 0.0f);
+                const UiText t = UiText::fitted(c.text, std::max(6.0f, c.font_size * scale), larger, c.bold, c.wrap, c.rect.w, c.rect.h);
+                const float size = t.size();
                 float x = mn.x;
                 if (c.align == schizo::ui::UiAlign::Center) x = mn.x + (c.rect.w - t.extent.x) * 0.5f;
-                else if (c.align == schizo::ui::UiAlign::Right) x = mx.x - t.extent.x;
+                else if (c.align == schizo::ui::UiAlign::Right || (t.from_right && (c.wrap || c.cut))) x = mx.x - t.extent.x;
                 if (c.cut) x = std::max(x, mn.x);          // too long: its beginning is seen
                 const float y = c.wrap ? mn.y : mn.y + (c.rect.h - t.extent.y) * 0.5f;
                 const ImVec4 edge(mn.x, mn.y, mx.x, mx.y);

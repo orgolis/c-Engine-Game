@@ -269,7 +269,7 @@ void PlayMap::watch_bag(ecs::World& w, ecs::Entity player, double now) {
             const auto* gun = ecs::find_weapon(id);
             news_.push_back({id, game_texts().shown(ecs::carried_name(id)), item && !item->icon.empty() ? item->icon : gun ? gun->icon : std::string(), n, now});
         }
-        if (level > level_ && level_ > 0) news_.push_back({{}, "Level " + std::to_string(level), {}, 0, now});
+        if (level > level_ && level_ > 0) news_.push_back({{}, game_texts().shown(ui::engine_says("engine.level", {std::to_string(level)})), {}, 0, now});
     }
     knows_bag_ = true;
     level_ = level;

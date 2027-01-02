@@ -33,6 +33,7 @@
 #include "ecs/gameplay_social.h"
 #include "game_texts.h"
 #include "input/action_map.h"
+#include "ui/color_help.h"
 #include "gws/platform/user_dirs.h"
 
 #include <algorithm>
@@ -72,6 +73,10 @@ public:
     }
 
     std::string player_name;        // what others see; empty: "Player 1"
+    // For who sees or hears less.
+    float       text_size = 1.0f;   // of the menus and of what stands over the game: 1 to 2
+    std::string colors = "Off";     // the colours of menus and marks told apart: Weak red, Weak green, Weak blue
+    bool        subtitles = true, read_menus = false;
     /// A project opened: its controls, then this player's.
     void load_for_project(const std::string& project_dir, const std::string& project_name) {
         project_dir_ = project_dir;
@@ -79,6 +84,9 @@ public:
         fov = 0.0f;
         fullscreen = -1;
         player_name.clear();
+        text_size = 1.0f;
+        colors = "Off";
+        subtitles = true, read_menus = false;
         rebinding.clear();
         states.clear();
         game_texts().open(project_dir);
@@ -86,6 +94,7 @@ public:
         if (read_file((std::filesystem::path(project_dir) / "input.cfg").string(), text)) map.read(text);
         user_file_ = settings_dir(project_name) / "controls.txt";
         if (read_file(user_file_.string(), text)) read_user(text);
+        ui::color_help() = ui::color_help_named(colors);
     }
     void save() const {
         if (user_file_.empty() || !aside().empty()) return;
@@ -100,6 +109,7 @@ public:
         if (!game_texts().chosen().empty()) f << "language = " << game_texts().chosen() << "\n";
         if (!player_name.empty()) f << "player_name = " << player_name << "\n";
         if (fullscreen >= 0) f << "fullscreen = " << fullscreen << "\n";
+        for (const char* name : {"text_size", "colors", "subtitles", "read_menus"}) f << name << " = " << get(name) << "\n";
     }
     /// The project's controls again (its input.cfg over the engine's).
     void reset_controls() {
@@ -117,6 +127,9 @@ public:
         if (name == "hold_fps") return {"Off", "30", "60", "75", "90", "120", "144"};
         if (name == "language") return game_texts().languages();
         if (name == "fov") return {"Camera", "70", "80", "90", "100", "110"};
+        if (name == "text_size") return {"100%", "125%", "150%", "175%", "200%"};
+        if (name == "colors") return {"Off", "Weak red", "Weak green", "Weak blue"};
+        if (name == "subtitles" || name == "read_menus") return {"On", "Off"};
         if (name == "ambient_occlusion" || name == "reflections" || name == "clouds" || name == "volumetric" ||
             name == "vsync" || name == "invert_y" || name == "fullscreen" || name == "record_play")
             return {"On", "Off"};
@@ -129,6 +142,10 @@ public:
         if (name == "player_name") return player_name.empty() ? std::string(" ") : player_name;
         if (name == "mouse_sensitivity") return number(map.mouse_sensitivity, 2);
         if (name == "invert_y") return map.invert_y ? "On" : "Off";
+        if (name == "text_size") return number(text_size * 100.0f, 0) + "%";
+        if (name == "colors") return colors;
+        if (name == "subtitles") return subtitles ? "On" : "Off";
+        if (name == "read_menus") return read_menus ? "On" : "Off";
         if (name == "pad_sensitivity") return number(map.pad_sensitivity, 2);
         auto it = graphics.find(name);
         return it == graphics.end() ? std::string() : it->second;
@@ -147,6 +164,11 @@ public:
         }
         if (name == "language") {
             if (!game_texts().choose(value)) return false;
+            save();
+            return true;
+        }
+        if (name == "text_size" || name == "colors" || name == "subtitles" || name == "read_menus") {
+            if (!take_help(name, value)) return false;
             save();
             return true;
         }
@@ -186,6 +208,20 @@ public:
     }
 
 private:
+    /// One of the settings for who sees or hears less; false for a value that is none.
+    bool take_help(const std::string& name, const std::string& value) {
+        if (name == "text_size") {
+            const float v = static_cast<float>(std::atof(value.c_str()));
+            if (v <= 0.0f) return false;
+            text_size = std::clamp(v > 4.0f ? v / 100.0f : v, 1.0f, 2.0f);
+            return true;
+        }
+        const auto c = choices(name);
+        if (std::find(c.begin(), c.end(), value) == c.end()) return false;
+        if (name == "colors") { colors = value; ui::color_help() = ui::color_help_named(value); }
+        else (name == "subtitles" ? subtitles : read_menus) = value == "On";
+        return true;
+    }
     static std::string number(float v, int decimals) {
         char buf[32];
         std::snprintf(buf, sizeof buf, "%.*f", decimals, static_cast<double>(v));
@@ -233,6 +269,14 @@ private:
                 if (from != std::string::npos && from <= to) game_texts().choose(line.substr(from, to - from + 1));
                 continue;
             }
+            bool help = false;
+            for (const char* name : {"text_size", "colors", "subtitles", "read_menus"})
+                if (line.rfind(name, 0) == 0 && line.find('=') != std::string::npos) {
+                    const size_t from = line.find_first_not_of(" \t", line.find('=') + 1), to = line.find_last_not_of(" \t\r");
+                    if (from != std::string::npos && from <= to) (void)take_help(name, line.substr(from, to - from + 1));
+                    help = true;
+                }
+            if (help) continue;
             if (line.rfind("fullscreen", 0) == 0 && line.find('=') != std::string::npos) {
                 fullscreen = std::atoi(line.substr(line.find('=') + 1).c_str()) != 0 ? 1 : 0;
                 continue;

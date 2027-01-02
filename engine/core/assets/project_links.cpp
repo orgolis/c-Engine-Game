@@ -274,7 +274,8 @@ ProjectLinks check_links(const fs::path& project, const LinkOptions& options) {
         for (const auto& b : begun)
             if (l.rfind(b, 0) == 0) { reach(rel); break; }
     }
-    // Files that belong to another by their name: player@run.glb to player.glb, stone.glb.import to stone.glb.
+    // Files that belong to another by their name: player@run.glb to player.glb, stone.glb.import to stone.glb,
+    // and hello.de.wav, the same sound in another language, to hello.wav.
     std::unordered_map<std::string, std::vector<std::string>> beside;
     for (const auto& rel : order) {
         const std::string dir = folder_of(rel), name = rel.substr(dir.size());
@@ -288,7 +289,8 @@ ProjectLinks check_links(const fs::path& project, const LinkOptions& options) {
         const std::string dir = folder_of(f), name = f.substr(dir.size());
         if (auto it = beside.find(dir + name.substr(0, name.find_first_of("@."))); it != beside.end())
             for (const auto& n : it->second)
-                if (n.find('@', dir.size()) != std::string::npos || n.rfind(f + ".", 0) == 0) reach(n);
+                if (n.find('@', dir.size()) != std::string::npos || n.rfind(f + ".", 0) == 0 ||
+                    (one_of(ending(f), {".wav", ".ogg", ".mp3", ".flac"}) && ending(n) == ending(f))) reach(n);
     }
     for (const auto& rel : order)
         if (!reached.count(rel)) result.unused.push_back({rel, files.bytes[rel]});

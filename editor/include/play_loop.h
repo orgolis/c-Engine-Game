@@ -80,7 +80,7 @@ public:
             const ecs::ItemInstance& it = pending_loot_[i].second;
             const ecs::ItemDef* d = ecs::find_item(it.def_id);
             ecs::Interactable ia;
-            ia.prompt = "Pick up " + (d ? d->name : it.def_id) + (it.quantity > 1 ? " x" + std::to_string(it.quantity) : "");
+            ia.prompt = ui::engine_says("engine.pick_up", {(d ? d->name : it.def_id) + (it.quantity > 1 ? " x" + std::to_string(it.quantity) : "")});
             ia.event = "pickup.loot";
             ia.range = 1.8f;
             ia.consume_on_use = true;
@@ -141,7 +141,7 @@ public:
                 if (best == ecs::null_entity || far_off < best_far) { best = e; best_far = far_off; }
             });
             if (best != ecs::null_entity) {
-                hud_.prompt = play_settings().button_name("interact") + "  " + w.get<ecs::Interactable>(best).prompt;
+                hud_.prompt = play_settings().button_name("interact") + "  " + game_texts().prompt(w.get<ecs::Interactable>(best).prompt);
                 const bool asked = interact_pressed && network_interact && network_interact(static_cast<uint32_t>(best));
                 // (A guest's own screen opens here; what is bought there the host does.)
                 if (asked && ecs::can_deal_with(w, best) && !w.has<ecs::Talker>(best)) ecs::deal_with(w, pe, best);

@@ -7,9 +7,15 @@
 #include "editor_scene.h"
 #include "project_links.h"
 #include "project_upgrade.h"
+#include "ui/text_check.h"
+#include "asset_path_util.h"
 
 #include <imgui.h>
 
+#include <algorithm>
+#include <fstream>
+#include <map>
+#include <sstream>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -110,13 +116,55 @@ void old_tab(EditorState& st, const fs::path& folder, std::vector<OldFile>& old,
     ImGui::EndChild();
 }
 
+/// The project's tables and menus, looked through.
+schizo::ui::TextCheck look_at_texts(const fs::path& project) {
+    const auto contents = [](const fs::path& p) { std::ifstream f(p, std::ios::binary); std::stringstream ss; ss << f.rdbuf(); return ss.str(); };
+    std::map<std::string, schizo::ui::TextTable::Texts> tables;
+    std::error_code ec;
+    for (fs::directory_iterator it(project / "texts", ec), end; !ec && it != end; it.increment(ec))
+        if (it->path().extension() == ".txt") tables[schizo::editor::utf8_text(it->path().stem())] = schizo::ui::TextTable::parse(contents(it->path()));
+    if (tables.empty()) return {};
+    std::vector<std::pair<std::string, std::string>> menus;
+    for (fs::recursive_directory_iterator it(project / "assets", fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
+        if (it->path().extension() == ".ui" && it->is_regular_file(ec)) menus.emplace_back(schizo::editor::utf8_text(it->path().lexically_relative(project)), contents(it->path()));
+    for (fs::directory_iterator it(project / "ui", ec), end; !ec && it != end; it.increment(ec))
+        if (it->path().extension() == ".ui") menus.emplace_back(schizo::editor::utf8_text(it->path().lexically_relative(project)), contents(it->path()));
+    std::sort(menus.begin(), menus.end());
+    return schizo::ui::check_texts(tables, tables.count("en") ? "en" : tables.begin()->first, menus);
+}
+
+void show_texts(const schizo::ui::TextCheck& t, bool has_tables) {
+    ImGui::PushTextWrapPos();
+    if (!has_tables) ImGui::TextUnformatted("This project has no folder \"texts\". With texts/en.txt and a file for each other language a game can be read in all of them.");
+    else if (t.empty()) ImGui::TextUnformatted("Every language has every text, and the menus have none of their own.");
+    ImGui::PopTextWrapPos();
+    if (ImGui::BeginChild("texts")) {
+        const auto list = [](const std::string& title, const std::vector<std::string>& all, const char* about) {
+            if (all.empty()) return;
+            const std::string shown = title + "  (" + std::to_string(all.size()) + ")###" + title;
+            const bool open = ImGui::CollapsingHeader(shown.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
+            ImGui::SetItemTooltip("%s", about);
+            if (open) for (const auto& l : all) ImGui::BulletText("%s", l.c_str());
+        };
+        list("Names that no file has", t.unknown, "The player reads the name itself");
+        for (const auto& l : t.languages) {
+            list("Missing in " + l.name, l.missing, "The player reads the first language there");
+            list("Other { } in " + l.name, l.other_braces, "A value or a button is shown in one language and not in the other");
+        }
+        list("Written in a menu", t.fixed, "The same in every language: give it a name in texts/ and write {text.<name>}");
+    }
+    ImGui::EndChild();
+}
+
 }  // namespace
 
 void ShowProjectCheck(EditorState& st) {
-    struct Found { ProjectLinks links; std::vector<OldFile> old; };
+    struct Found { ProjectLinks links; std::vector<OldFile> old; schizo::ui::TextCheck texts; bool has_texts = false; };
     static std::future<Found> working;
     static ProjectLinks links;
     static std::vector<OldFile> old;
+    static schizo::ui::TextCheck texts;
+    static bool has_texts = false;
     static schizo::editor::UpgradeResult done;
     static fs::path folder;
     static bool was_open = false, have = false;
@@ -132,13 +180,15 @@ void ShowProjectCheck(EditorState& st) {
         if (working.valid()) return;
         std::error_code ec;
         folder = fs::current_path(ec);     // a project is opened by going into its folder
-        working = std::async(std::launch::async, [at = folder] { return Found{gws::assets::check_links(at), schizo::editor::old_files(at)}; });
+        working = std::async(std::launch::async, [at = folder] { std::error_code none; return Found{gws::assets::check_links(at), schizo::editor::old_files(at), look_at_texts(at), fs::is_directory(at / "texts", none)}; });
     };
     if (opened) look();
     if (working.valid() && working.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         Found f = working.get();
         links = std::move(f.links);
         old = std::move(f.old);
+        texts = std::move(f.texts);
+        has_texts = f.has_texts;
         have = true;
         FilesWithoutCredit(true);
     }
@@ -164,6 +214,10 @@ void ShowProjectCheck(EditorState& st) {
                 ImGui::TextDisabled("No scene, screen, gameplay file or script names these. Look before you delete: a script can put a name together while it runs.");
                 ImGui::PopTextWrapPos();
                 if (!links.unused.empty()) unused_table(folder, links);
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("Texts")) {
+                show_texts(texts, has_texts);
                 ImGui::EndTabItem();
             }
             if (ImGui::BeginTabItem(("Credits (" + std::to_string(FilesWithoutCredit(false)) + " missing)###credits").c_str())) {

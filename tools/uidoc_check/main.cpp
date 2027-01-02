@@ -5,11 +5,16 @@
 // ============================================================================
 #include "ui/ui_document.h"
 #include "ui/rich_text.h"
+#include "ui/color_help.h"
+#include "ui/subtitles.h"
+#include "ui/text_check.h"
+#include "ui/text_scripts.h"
 #include "ui/ui_source.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -499,6 +504,75 @@ int main() {
         empty.set_option("modal", true);
         empty.insert(-1, "button id=a");
         check("source: an empty file", empty.text() == "ui modal\nbutton id=a\n");
+    }
+
+    // The engine's own texts.
+    {
+        bool same_braces = true, all_named = true;
+        for (const auto& t : kEngineTexts) {
+            same_braces = same_braces && text_check_detail::braces(t.en) == text_check_detail::braces(t.de);
+            all_named = all_named && std::string_view(t.id).starts_with("engine.") && *t.en && *t.de;
+        }
+        check("engine's texts: every one in both languages, with the same values in it", same_braces && all_named && engine_texts("en")->size() == std::size(kEngineTexts));
+        TextTable words;
+        words.set({{"engine.use.talk", "Chat"}, {"item.torch", "Torch|big"}}, {{"item.torch", "Fackel"}}, "de");
+        check("engine's texts: in the language that is chosen, the project's own words first",
+              words.filled("{text.engine.use.open}") == "\xC3\x96" "ffnen" && words.filled("{text.engine.use.talk}") == "Reden" && words.filled(engine_says("engine.pick_up", {"{text.item.torch}"})) == "Fackel aufheben");
+        words.set({{"engine.use.talk", "Chat"}}, {}, "fr");
+        check("engine's texts: in English where there is no other", words.filled("{text.engine.use.talk}, {text.engine.use.open}") == "Chat, Open");
+        words.set({}, {});
+        check("engine's texts: also without any file, and what is filled in may be two things",
+              words.filled("> " + engine_says("engine.players.asks_guild", {"Ann", "Owls"}) + " <") == "> Ann invites you to the guild Owls. <" && words.filled("{text.engine.level:7} {x}") == "Level 7 {x}");
+        check("engine's texts: a word of the engine by its English", engine_text_id("engine.use.", "Open") == std::string("engine.use.open") && !engine_text_id("engine.use.", "Sing"));
+    }
+    // What is not translated.
+    {
+        const auto t = check_texts({{"en", {{"a", "Go {x}"}, {"b", "Stop"}}}, {"de", {{"a", "Los"}}}}, "en",
+                                   {{"ui/m.ui", "# text=\"Not this\"\nlabel text=\"{text.a} 12 %\"\nbutton text=\"Quit {y}\"\nlabel text=\"{text.nope}\"\nlabel text=\"{text.engine.died}\"\n"}});
+        check("texts: what a language lacks, and a value that is gone from one",
+              t.languages.size() == 1 && t.languages[0].missing == std::vector<std::string>{"b"} && t.languages[0].other_braces == std::vector<std::string>{"a"});
+        check("texts: names without a text and texts without a name, with their lines",
+              t.unknown == std::vector<std::string>{"ui/m.ui, line 4: nope"} && t.fixed == std::vector<std::string>{"ui/m.ui, line 3: Quit {y}"});
+    }
+    // Other scripts.
+    {
+        const MeasureText ten = [](const std::string& s, float, bool) { float n = 0; for (const char c : s) n += (static_cast<unsigned char>(c) & 0xC0) != 0x80 ? 10.0f : 0.0f; return n; };
+        const auto l = lay_out("\xD7\xA9\xD7\x9C <b>12</b> \xD7\x91", 20.0f, false, 0.0f, ten);       // shin lamed, 12 in bold, bet
+        check("right to left: the first piece at the right, its letters turned, numbers not",
+              l.size() == 1 && l[0].pieces.size() == 3 && l[0].pieces[0].text == " \xD7\x9C\xD7\xA9" && l[0].pieces[1].text == "12" && l[0].pieces[0].x > l[0].pieces[1].x && l[0].pieces[1].x > l[0].pieces[2].x);
+        const auto zh = lay_out("\xE4\xBD\xA0\xE5\xA5\xBD\xE4\xB8\x96\xE7\x95\x8C\xE3\x80\x82", 20.0f, false, 25.0f, ten);      // four signs and a full stop
+        check("Chinese: a new line after any sign, but a full stop does not begin one", zh.size() == 3 && zh[0].pieces[0].text.size() == 6 && zh[2].pieces[0].text.size() == 6);
+        check("the letters a text needs a font for", scripts_in("Gr\xC3\xBC\xC3\x9F" "e") == 0 && scripts_in("\xE4\xBD\xA0") == kScriptHan && scripts_in("\xE3\x81\x82") == kScriptKana && scripts_in("\xED\x95\x9C") == kScriptHangul);
+    }
+    // Who sees or hears less.
+    {
+        std::vector<std::string> wrong;
+        const auto lines = parse_subtitles("1\r\n00:00:00,500 --> 00:00:02,800\r\n<i>Who</i> goes <b>there</b>?\r\n\r\n2\r\n00:00:02.000 --> 01:03.5\r\nMe\r\n\r\n3\nnonsense --> 4\nX\n", &wrong);
+        check("subtitles: the lines of a .srt by time, what cannot be read is named", lines.size() == 2 && wrong.size() == 1 && wrong[0].rfind("line 10", 0) == 0 && lines[0].text == "Who goes <b>there</b>?" && close_to(lines[1].to, 63.5f));
+        check("subtitles: what is said now, two at once", subtitle_at(lines, 0.2f).empty() && subtitle_at(lines, 2.5f) == "Who goes <b>there</b>?\nMe" && subtitle_at(lines, 5.0f) == "Me");
+        const auto apart = [](ColorHelp weak, bool helped) {
+            float c[2][3] = {{1.0f, 0.55f, 0.5f}, {0.6f, 0.95f, 0.65f}}, seen[2][3];     // the red and green of the engine's own screens
+            for (int i = 0; i < 2; ++i) {
+                if (helped) help_color(weak, c[i][0], c[i][1], c[i][2]);
+                for (float& v : c[i]) v = std::pow(v, 2.2f);
+                seen_with(weak, c[i], seen[i]);
+            }
+            float d = 0.0f;
+            for (int i = 0; i < 3; ++i) { const float x = std::pow(seen[0][i], 1 / 2.2f) - std::pow(seen[1][i], 1 / 2.2f); d += x * x; }
+            return std::sqrt(d);
+        };
+        float grey[3] = {0.5f, 0.5f, 0.5f};
+        help_color(ColorHelp::WeakGreen, grey[0], grey[1], grey[2]);
+        check("colours: red and green are further apart for weak eyes, grey stays grey",
+              apart(ColorHelp::WeakRed, true) > 1.3f * apart(ColorHelp::WeakRed, false) && apart(ColorHelp::WeakGreen, true) > 1.3f * apart(ColorHelp::WeakGreen, false) && close_to(grey[0], 0.5f) && close_to(grey[1], 0.5f) && close_to(grey[2], 0.5f));
+        auto doc = parse_ui_document("list id=l w=200 h=400 row=40\nbutton id=close name=\"{text.engine.use.close}\" text=\"x\"\ninput id=i hint=\"{text.engine.chat.hint}\"\n");
+        for (int i = 0; i < 20; ++i) doc->lists[0].list->rows.push_back(ListView::read_row("Row"));
+        doc->canvas.layout(1920, 1080);
+        refresh_ui_bindings(*doc, [](const std::string&) { return UiValue{}; });
+        const int before = doc->lists[0].list->fitting();
+        doc->lists[0].list->text_scale = 2.0f;
+        check("larger text: the lines of a list grow with it", before == 10 && doc->lists[0].list->fitting() == 5);
+        check("a part has a name for a voice, and a hint may be a text", doc->names["close"] == "{text.engine.use.close}" && doc->inputs[0].input->hint == "Say something");
     }
 
     auto bad = parse_ui_document("ui modal sideways\nslider id=s\nlabel id=l anchor=middle text=hi\nbutton text=\"No id\"\n");

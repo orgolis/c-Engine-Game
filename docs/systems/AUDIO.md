@@ -28,6 +28,27 @@ pitch, position, several voices of the same file at once.
 - **Every voice** of a long file has a decoder and about 450 KB of its own. For a
   sound that plays many times at once, use a short file.
 
+## Other languages and subtitles
+
+Beside a sound may lie the same one spoken in another language, and what is said in it:
+
+```
+assets/voice/hello.wav       the sound everything names
+assets/voice/hello.srt       its lines
+assets/voice/hello.de.wav    in German
+assets/voice/hello.de.srt
+```
+
+Nothing has to be set: when the player's language (the setting `language`) is `de`, the
+German file plays wherever `hello.wav` is asked for. Without one it is the first file, and its
+lines are still shown in German if `hello.de.srt` is there.
+
+The `.srt` file is the usual one, which every program for subtitles writes (`.vtt` lines work
+as well): a time and the words, which may be `{text.<name>}` and have the marks of
+any text of a game. They are shown below the view while the sound plays and can be heard:
+not for a sound with a place that is further away than its radius. The player switches them off
+with the setting `subtitles`.
+
 ## In C++
 
 `AudioEngine::load_file(path)` decides by the length. A long clip has `frames()`

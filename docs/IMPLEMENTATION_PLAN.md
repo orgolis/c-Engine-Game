@@ -277,8 +277,8 @@ Steps 1 to 5 are firm. Look at the later ones again when you get there.
 
 **8a · Text and people**
 
-- [ ] **100** · [UI-2] · Translation, the rest (M)
-- [ ] **101** · [UI-3] · Accessibility (S)
+- [x] **100** · [UI-2] · Translation, the rest (M)
+- [x] **101** · [UI-3] · Accessibility (S)
 - [ ] **102** · [DOC-1] · Pages for features that have none (S)
 - [ ] **103** · [DOC-2] · A first hour with the engine (M)
 
@@ -668,13 +668,6 @@ step touches its subject.
 
 #### 8a. Text and people
 
-- **100 · [UI-2]** (M) **Translation, the rest.** Switching while the game runs, a check for
-  text fixed in code, Chinese, Japanese and Korean (ImGui 1.92 loads such letters when they
-  are needed), right-to-left, subtitles. *Proof:* the test game in two languages. *After*
-  [UI-2], part one.
-- **101 · [UI-3]** (S) **Accessibility.** Text size and colour palettes as settings of the
-  player. Then names for all parts of a menu, which a screen reader needs. *Proof:* the test
-  game's menus at double size.
 - **102 · [DOC-1]** (S) **Pages for features that have none.** A page whenever a step
   touches its subject. Writing scripts comes first, because every game needs it. *Proof:*
   someone follows the page without asking.

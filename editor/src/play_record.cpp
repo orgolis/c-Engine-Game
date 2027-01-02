@@ -168,6 +168,7 @@ struct PlayRecord::Run {
     std::optional<input::ActionMap> map;
     std::string   player_name;
     float         fov = 0.0f;
+    float text_size = 1.0f;
     std::string   warning;
     double        length = 0.0, goal = 0.0;
     std::uint32_t next_object = 0;        // the number the next object would have had without it
@@ -258,7 +259,7 @@ std::shared_ptr<scene::Scene> PlayRecord::begin(EditorState& st, const std::shar
         h.scene = st.editor_scene->GetSceneFilepath();
         h.seed = (static_cast<std::uint64_t>(std::random_device{}()) << 32) | std::random_device{}();
         h.settings = {{"world_clock", exact(world_clock())}, {"mouse_sensitivity", exact(settings.map.mouse_sensitivity)},
-                      {"pad_sensitivity", exact(settings.map.pad_sensitivity)}, {"fov", exact(settings.fov)},
+                      {"pad_sensitivity", exact(settings.map.pad_sensitivity)}, {"fov", exact(settings.fov)}, {"text_size", exact(settings.text_size)},
                       {"player_name", settings.player_name}, {"next_object", std::to_string(scene::Entity::NextId())}};
         h.settings["objects"] = numbers_text(numbers_of(*scene));
         h.texts["controls"] = settings.map.text();
@@ -333,11 +334,13 @@ std::shared_ptr<scene::Scene> PlayRecord::begin(EditorState& st, const std::shar
         run->map = settings.map;
         run->player_name = settings.player_name;
         run->fov = settings.fov;
+        run->text_size = settings.text_size;
         settings.map.reset();
         settings.map.read(text_of(h, "controls"));
         settings.map.mouse_sensitivity = from_exact(h, "mouse_sensitivity", settings.map.mouse_sensitivity);
         settings.map.pad_sensitivity = from_exact(h, "pad_sensitivity", settings.map.pad_sensitivity);
         settings.fov = from_exact(h, "fov", settings.fov);
+        settings.text_size = from_exact(h, "text_size", 1.0f);
         if (const auto it = h.settings.find("player_name"); it != h.settings.end()) settings.player_name = it->second;
         PlaySettings::aside() = (run->folder / "player").string();
         play_save_aside() = (run->folder / "saves").string();
@@ -370,6 +373,7 @@ void PlayRecord::end(EditorState& st) {
         settings.map = *run->map;
         settings.player_name = run->player_name;
         settings.fov = run->fov;
+        settings.text_size = run->text_size;
         settings.states.clear();
         PlaySettings::aside().clear();
         play_save_aside().clear();

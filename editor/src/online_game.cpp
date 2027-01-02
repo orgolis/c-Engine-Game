@@ -372,11 +372,11 @@ std::string OnlineGame::take_travel() {
     }
     if(p.travel.empty() || !p.session || p.is_client) return std::exchange(p.travel,{});
     p.preparing_scene=p.travel;
-    p.status="Loading "+p.rules().name+"...";
+    p.status=ui::engine_says("engine.online.loading", {p.rules().name});
     p.preparation=std::async(std::launch::async,[path=p.travel] { return prepare_scene_scripts(path); });
     return {};
 }
-void OnlineGame::scene_ready(const std::shared_ptr<scene::Scene>& scene,const std::string& scene_path,ScenePlaybackManager& play,EcsSceneBridge& bridge,NetSession& net){auto& p=*impl_;p.scene=scene;p.play=&play;p.bridge=&bridge;p.net=&net;p.reset_scene();p.smooth.clear();p.respawns.clear();p.received_respawns.clear();p.predicted.clear();p.held_guns.clear();p.authored.clear();p.authored_local.clear();for(const auto& object:scene->GetEntities())if(object){p.authored_local.push_back(object->GetId());p.authored[object->GetId()]=uint32_t(p.authored_local.size());}if(p.session)for(const auto& flag:p.flags)bridge.set_world_flag(flag,0);if(auto* player=play.GetPlayerEntity())p.spawn_point=player->GetTransform()->GetWorldPosition();for(const auto& e:scene->GetEntities())if(e)p.scene_ids.insert(e->GetId());std::error_code ec;p.menu=!p.session&&std::filesystem::equivalent(scene_path,p.start_scene,ec);p.ready=p.session;if(p.session&&!p.is_client)p.status=p.local_session?"Local game":"Hosting on UDP port "+std::to_string(p.port);if(p.is_client){Writer w(Message::Ready,p.epoch);net.send_game(0,w.bytes);}play.SetGamePaused(false);play.SetUiHasInput(p.menu);play_ui().script_pause=false;}
+void OnlineGame::scene_ready(const std::shared_ptr<scene::Scene>& scene,const std::string& scene_path,ScenePlaybackManager& play,EcsSceneBridge& bridge,NetSession& net){auto& p=*impl_;p.scene=scene;p.play=&play;p.bridge=&bridge;p.net=&net;p.reset_scene();p.smooth.clear();p.respawns.clear();p.received_respawns.clear();p.predicted.clear();p.held_guns.clear();p.authored.clear();p.authored_local.clear();for(const auto& object:scene->GetEntities())if(object){p.authored_local.push_back(object->GetId());p.authored[object->GetId()]=uint32_t(p.authored_local.size());}if(p.session)for(const auto& flag:p.flags)bridge.set_world_flag(flag,0);if(auto* player=play.GetPlayerEntity())p.spawn_point=player->GetTransform()->GetWorldPosition();for(const auto& e:scene->GetEntities())if(e)p.scene_ids.insert(e->GetId());std::error_code ec;p.menu=!p.session&&std::filesystem::equivalent(scene_path,p.start_scene,ec);p.ready=p.session;if(p.session&&!p.is_client)p.status=p.local_session?std::string("{text.engine.online.local}"):ui::engine_says("engine.online.hosting", {std::to_string(p.port)});if(p.is_client){Writer w(Message::Ready,p.epoch);net.send_game(0,w.bytes);}play.SetGamePaused(false);play.SetUiHasInput(p.menu);play_ui().script_pause=false;}
 
 void OnlineGame::Impl::process(uint32_t peer,const std::vector<uint8_t>& data){
  Reader r{data};uint32_t generation;auto type=r.header(generation);
@@ -726,7 +726,7 @@ void OnlineGame::update(float dt,const std::shared_ptr<scene::Scene>& scene,cons
   if(found.ok&&!p.session){
    std::snprintf(p.address,sizeof p.address,"%s",found.relay_host.c_str());p.port=found.relay_port;p.via_lobby=false;
    spdlog::info("[online] code {} -> relay {}:{}",p.code_input,found.relay_host,found.relay_port);
-   p.begin(p.modes.begin()->first,false);p.status="Joining game "+p.code_input+"...";
+   p.begin(p.modes.begin()->first,false);p.status=ui::engine_says("engine.online.joining", {p.code_input});
   }else if(!found.ok){
    // The server does not answer, or does not know the code: perhaps the host
    // could not reach it either and opened its game without it.
@@ -751,7 +751,7 @@ void OnlineGame::update(float dt,const std::shared_ptr<scene::Scene>& scene,cons
    p.shown_code=net.lobby_code();
    if(p.hosting_direct())spdlog::info("[online] lobby code {} (no lobby server; reach {}{})",p.shown_code,net.lobby_reach(),net.lobby_note().empty()?"":"; "+net.lobby_note());
    else spdlog::info("[online] lobby code {} (server {})",p.shown_code,p.lobby_server);
-   p.status="Online. Your code: "+p.shown_code+"  -- friends type it under Join with code."+(net.lobby_note().empty()?std::string():"  "+net.lobby_note());
+   p.status=ui::engine_says("engine.online.your_code", {p.shown_code})+(net.lobby_note().empty()?std::string():"  "+net.lobby_note());
   }
  }
  // Test switches: GWS_ONLINE_LOBBY=<mode key> hosts it with a code; GWS_ONLINE_CODE=<code> joins one.
@@ -917,20 +917,20 @@ void OnlineGame::draw_ui(ScenePlaybackManager& play,NetSession&) {
         ui.set_text(menu,"message",p.status);
     }
     if(p.session) {
-        std::string details=p.rules().name+"   /   "+(p.local_session?"Solo":p.is_client?"Guest":"Host")+"   /   "+std::to_string(p.fighters.size())+" players";
-        if(!p.shown_code.empty())details+="   /   code "+p.shown_code;
+        std::string details=p.rules().name+"   /   "+(p.local_session?"{text.engine.online.solo}":p.is_client?"{text.engine.online.guest}":"{text.engine.online.host}")+"   /   "+ui::engine_says("engine.online.players", {std::to_string(p.fighters.size())});
+        if(!p.shown_code.empty())details+="   /   "+ui::engine_says("engine.online.code", {p.shown_code});
         ui.set_visible(panel,"online_restart",!p.is_client && p.ready && !p.result.empty());
         ui.set_visible(panel,"online_back",!connecting);
         ui.set_text(panel,"details",details); ui.set_text(panel,"message",p.status);
-        ui.set_text(hud,"details",details+"   /   F10 session");
+        ui.set_text(hud,"details",details+"   /   {text.engine.online.session}");
         std::string message=p.result;
         if(p.rounds() && p.fighters.size()>1) {
-            if(p.countdown>0)message="Starting in "+std::to_string(int(std::ceil(p.countdown)));
+            if(p.countdown>0)message=ui::engine_says("engine.online.starting", {std::to_string(int(std::ceil(p.countdown)))});
             message+="   "+std::to_string(p.host_score)+" - "+std::to_string(p.guest_score);
         }
         if(p.initialized) {
             auto e=p.entity(p.local_id()); auto& w=p.bridge->world();
-            if(auto* a=w.try_get<ecs::AttributeSet>(e);a&&a->get("Health",1)<=0)message="Down";
+            if(auto* a=w.try_get<ecs::AttributeSet>(e);a&&a->get("Health",1)<=0)message="{text.engine.online.down}";
             else if(auto* t=w.try_get<ecs::GameplayTags>(e);t&&!p.settings["mark_tag"].empty()&&t->has(p.settings["mark_tag"]))message=p.settings["mark_hint"];
         }
         ui.set_text(hud,"message",message);

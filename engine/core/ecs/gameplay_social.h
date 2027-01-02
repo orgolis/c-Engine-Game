@@ -201,6 +201,7 @@ inline bool kick_from_party(SocialState& s, PlayerId leader, PlayerId target) {
     return pt && pt->leader == leader && target != leader && party_of(s, target) == pt && leave_party(s, target);
 }
 // ---------------- chat ----------------
+/// (The engine's own texts go out as `{text.engine.chat.<name>}`: each player reads them in their language.)
 inline void game_says(SocialState& s, std::vector<PlayerId> to, const std::string& text) {
     s.chat.push_back({++s.line, ChatChannel::Game, {}, text, std::move(to)});
     if (s.chat.size() > 200) s.chat.erase(s.chat.begin(), s.chat.begin() + 50);
@@ -247,7 +248,7 @@ inline bool say(World& w, SocialState& s, PlayerId who, const std::string& typed
             std::size_t len = 0;                                       // (a name can have a space: the longest that fits)
             for (const auto& p : s.players)
                 if (p.id != who && p.name.size() > len && rest.rfind(p.name, 0) == 0 && (rest.size() == p.name.size() || rest[p.name.size()] == ' ')) { whisper_to = p.id; len = p.name.size(); }
-            if (!whisper_to) { game_says(s, {who}, "Nobody here has that name."); return false; }
+            if (!whisper_to) { game_says(s, {who}, "{text.engine.chat.no_name}"); return false; }
             rest = clean_words(rest.substr(len), 200);
         } else {
             if (bus) { GameplayEvent ev; ev.name = "chat.command"; ev.instigator = ev.target = body_of(s, who); ev.param = text.substr(1); bus->publish(ev); }
@@ -257,7 +258,7 @@ inline bool say(World& w, SocialState& s, PlayerId who, const std::string& typed
         if (text.empty()) return false;
     }
     auto to = chat_recipients(w, s, who, channel, whisper_to);
-    if (to.empty()) { game_says(s, {who}, channel == ChatChannel::Party ? "You are in no party." : "You are in no guild."); return false; }
+    if (to.empty()) { game_says(s, {who}, channel == ChatChannel::Party ? "{text.engine.chat.no_party}" : "{text.engine.chat.no_guild}"); return false; }
     s.chat.push_back({++s.line, channel, player_name(s, who) + (whisper_to ? " > " + player_name(s, whisper_to) : std::string()), text, std::move(to)});
     if (s.chat.size() > 200) s.chat.erase(s.chat.begin(), s.chat.begin() + 50);
     ++s.version;
@@ -357,7 +358,7 @@ inline bool agree_to_trade(World& w, SocialState& s, PlayerId who, GameplayEvent
     }
     for (int i = 0; i < 2; ++i) if (t->side[i].money > 0.0f) { wallet_spend(w, e[i], t->side[i].money); wallet_add(w, e[1 - i], t->side[i].money); }
     if (bus) for (int i = 0; i < 2; ++i) { GameplayEvent ev; ev.name = "trade.done"; ev.instigator = e[i]; ev.target = e[1 - i]; bus->publish(ev); }
-    game_says(s, {t->side[0].who, t->side[1].who}, "Trade done.");
+    game_says(s, {t->side[0].who, t->side[1].who}, "{text.engine.chat.trade_done}");
     close_trade(s, t->id);
     return true;
 }
@@ -450,7 +451,7 @@ inline bool invite(World& w, SocialState& s, PlayerId from, PlayerId to, AskFor 
         const LocalToWorld* x = w.valid(a) ? w.try_get<LocalToWorld>(a) : nullptr;
         const LocalToWorld* y = w.valid(b) ? w.try_get<LocalToWorld>(b) : nullptr;
         if (!x || !y || trade_of(s, from) || trade_of(s, to)) return false;
-        if (glm::distance(glm::vec3(x->value[3]), glm::vec3(y->value[3])) > kTradeReach) { game_says(s, {from}, player_name(s, to) + " is too far away."); return false; }
+        if (glm::distance(glm::vec3(x->value[3]), glm::vec3(y->value[3])) > kTradeReach) { game_says(s, {from}, player_name(s, to) + " {text.engine.chat.is_far}"); return false; }
     }
     for (const auto& i : s.asked) if (i.from == from && i.to == to && i.what == what) return true;
     s.asked.push_back({s.next++, what, from, to});
@@ -463,7 +464,7 @@ inline bool answer(World& w, SocialState& s, PlayerId who, uint32_t id, bool yes
     const Invitation i = *it;
     s.asked.erase(it);
     ++s.version;
-    if (!yes) { game_says(s, {i.from}, player_name(s, who) + " says no."); return true; }
+    if (!yes) { game_says(s, {i.from}, player_name(s, who) + " {text.engine.chat.says_no}"); return true; }
     if (i.what == AskFor::Party) return join_party(s, i.from, who);
     if (i.what == AskFor::Guild) {
         const Entity a = body_of(s, i.from), b = body_of(s, who);
@@ -510,7 +511,7 @@ inline bool social_do(World& w, SocialState& s, PlayerId who, const std::string&
     if (what == "guild_found") {
         const std::string name = clean_words(arg, 24);
         if (name.empty() || !w.valid(e) || w.has<GuildMember>(e)) return false;
-        for (const auto& p : s.players) if (p.guild == name) { game_says(s, {who}, "There is a guild of that name."); return false; }
+        for (const auto& p : s.players) if (p.guild == name) { game_says(s, {who}, "{text.engine.chat.guild_taken}"); return false; }
         w.add<GuildMember>(e, GuildMember{name, 2});
         ++s.version;
         return true;
@@ -523,7 +524,7 @@ inline bool social_do(World& w, SocialState& s, PlayerId who, const std::string&
     if (what == "trade_close") {
         const Trade* t = trade_of(s, who);
         if (!t) return false;
-        game_says(s, {t->side[0].who, t->side[1].who}, "No trade.");
+        game_says(s, {t->side[0].who, t->side[1].who}, "{text.engine.chat.no_trade}");
         close_trade(s, t->id);
         return true;
     }
@@ -562,7 +563,7 @@ inline void social_tick(World& w, SocialState& s, float dt, std::vector<PlayerBo
     for (std::size_t i = 0; i < s.trades.size(); ++i) {
         const auto *a = at(s.trades[i].side[0].who), *b = at(s.trades[i].side[1].who);
         if (a && b && glm::distance(glm::vec3(a->value[3]), glm::vec3(b->value[3])) <= kTradeReach + 3.0f) continue;
-        game_says(s, {s.trades[i].side[0].who, s.trades[i].side[1].who}, "Too far away to trade.");
+        game_says(s, {s.trades[i].side[0].who, s.trades[i].side[1].who}, "{text.engine.chat.trade_far}");
         close_trade(s, s.trades[i--].id);
     }
     // The party as a tag, for who is a friend.

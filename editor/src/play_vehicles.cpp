@@ -341,8 +341,8 @@ bool VehicleDriving::value(ecs::World& w, ecs::Entity player, const std::string&
         } else if (what == "name") out.text = d->name.empty() ? d->id : d->name;
         else if (what == "keys") {
             const auto& keys = play_settings();
-            out.text = "<b>" + keys.button_name("jump") + "</>  Brake" + (d->boost_mult > 1.0f ? "      <b>" + keys.button_name("sprint") + "</>  Boost" : "") +
-                       "      <b>" + keys.button_name("interact") + "</>  Get out";
+            out.text = "<b>" + keys.button_name("jump") + "</>  {text.engine.drive.brake}" + (d->boost_mult > 1.0f ? "      <b>" + keys.button_name("sprint") + "</>  {text.engine.drive.boost}" : "") +
+                       "      <b>" + keys.button_name("interact") + "</>  {text.engine.drive.get_out}";
         }
         return true;
     }
@@ -368,7 +368,7 @@ bool VehicleDriving::value(ecs::World& w, ecs::Entity player, const std::string&
         out.text = all.size() < 2 ? " " : std::to_string(static_cast<int>(out.value)) + " / " + std::to_string(all.size());
     } else if (what == "state") {
         out.value = p->finished ? 1.0f : 0.0f;
-        out.text = p->finished ? "Finished in " + clock_text(p->time) : " ";
+        out.text = p->finished ? ui::engine_says("engine.race.finished", {clock_text(p->time)}) : " ";
     }
     return true;
 }

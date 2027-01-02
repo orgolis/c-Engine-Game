@@ -9,7 +9,10 @@
 //
 // Whatever the game shows may say `{text.menu.resume}`: a `.ui` file, the name of an item, a line of
 // a script. What a language does not have is taken from the first one, so that a half translated game
-// still says something. Without a table everything is shown as it is written.
+// still says something. Without a table everything is shown as it is written. What the engine itself
+// says (`engine.*`, engine_texts.h) is there in any case.
+
+#include "ui/engine_texts.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -44,10 +47,12 @@ public:
         return out;
     }
 
-    /// `first`: the language that has everything; `chosen` may lack some.
-    void set(Texts first, Texts chosen) {
+    /// `first`: the language that has everything; `chosen` may lack some. `language`: what the player
+    /// reads, for the engine's own texts.
+    void set(Texts first, Texts chosen, std::string_view language = {}) {
         first_  = std::move(first);
         chosen_ = std::move(chosen);
+        engine_ = engine_texts(language);
         static int next = 0;
         state_ = ++next;
     }
@@ -56,15 +61,27 @@ public:
 
     const std::string* find(const std::string& id) const {
         if (const auto it = chosen_.find(id); it != chosen_.end()) return &it->second;
-        const auto it = first_.find(id);
-        return it != first_.end() ? &it->second : nullptr;
+        const bool own = id.starts_with("engine.");
+        if (own && engine_) if (const auto it = engine_->find(id); it != engine_->end()) return &it->second;
+        if (const auto it = first_.find(id); it != first_.end()) return &it->second;
+        if (!own) return nullptr;
+        const auto& english = *engine_texts("en");
+        const auto it = english.find(id);
+        return it != english.end() ? &it->second : nullptr;
     }
 
     /// The same with every `{text.<id>}` replaced. Other braces stay, they are for whoever shows it. A name
-    /// that no table has is shown as it is, so that it can be found.
+    /// that no table has is shown as it is, so that it can be found. `{text.<id>:a|b}` puts a and b where
+    /// that text says {0} and {1}.
     std::string filled(std::string_view s) const { return filled(s, 0); }
     /// The same in place; next to nothing for a text without one.
     void fill(std::string& s) const { if (s.find(kMark) != std::string::npos) s = filled(s, 0); }
+
+    /// A text of the engine with {0}, {1}, ... filled in.
+    std::string with(const std::string& id, const std::vector<std::string_view>& what) const {
+        const std::string* text = find(id);
+        return schizo::ui::with(text ? std::string_view(*text) : std::string_view(id), what);
+    }
 
     /// Those of the first language that the chosen one does not have, in order.
     std::vector<std::string> missing() const {
@@ -82,13 +99,31 @@ private:
     std::string filled(std::string_view s, int depth) const {
         std::string out;
         for (std::size_t at; (at = s.find(kMark)) != std::string_view::npos;) {
-            const std::size_t end = s.find('}', at);
-            if (end == std::string_view::npos) break;
+            // Its end: what it is given ({text.engine.pick_up:{text.item.torch}}) may have braces of its own.
+            std::size_t end = at + kMark.size();
+            for (int open = 1; end < s.size(); ++end)
+                if (s[end] == '{') ++open;
+                else if (s[end] == '}' && --open == 0) break;
+            if (end >= s.size()) break;
             out += s.substr(0, at);
-            const std::string id(s.substr(at + kMark.size(), end - at - kMark.size()));
+            std::string_view whole = s.substr(at + kMark.size(), end - at - kMark.size());
+            const std::size_t colon = std::min(whole.find(':'), whole.size());
+            const std::string id(whole.substr(0, colon));
             const std::string* text = find(id);
-            if (text && depth < 4) out += filled(*text, depth + 1);      // a text may use another
-            else                   out += id;
+            std::vector<std::string> what;
+            if (colon < whole.size() && depth < 4) {
+                whole.remove_prefix(colon + 1);
+                for (int open = 0;;) {
+                    std::size_t to = 0;
+                    for (; to < whole.size() && (whole[to] != '|' || open > 0); ++to) open += whole[to] == '{' ? 1 : whole[to] == '}' ? -1 : 0;
+                    what.push_back(filled(whole.substr(0, to), depth + 1));
+                    if (to >= whole.size()) break;
+                    whole.remove_prefix(to + 1);
+                }
+            }
+            if (!text || depth >= 4) out += id;
+            else if (what.empty()) out += filled(*text, depth + 1);      // a text may use another
+            else out += schizo::ui::with(filled(*text, depth + 1), {what.begin(), what.end()});
             s.remove_prefix(end + 1);
         }
         out += s;
@@ -108,6 +143,7 @@ private:
     }
 
     Texts first_, chosen_;
+    const Texts* engine_ = nullptr;      // the engine's own, in the language that is chosen
     int   state_ = 0;
 };
 
